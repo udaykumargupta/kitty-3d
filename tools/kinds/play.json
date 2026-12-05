@@ -1,0 +1,21 @@
+[
+  {"kind": "hunt", "opts": [{"x": {"$rand": [10, 22]}, "y": 1, "homeX": 0, "seed": {"$int": [1, 999]}}, {"x": {"$rand": [-22, -10]}, "y": 1, "homeX": 0, "seed": {"$int": [1, 999]}}, {"x": 30, "y": 1, "homeX": 0}],
+   "run": 12, "fuzzWeight": 1,
+   "interrupt": ["wander", "pickupDrop", "hover"],
+   "readability": [{"metric": "rumpSwayPx", "min": 5}, {"metric": "tailTipSwayPx", "min": 8}, {"metric": "rootRisePx", "min": 24}, {"metric": "allPawsAirS", "min": 0.12}, {"metric": "headDropPx", "phase": ["lurk"], "window": [1.0, 2.2], "agg": "max", "min": 20}, {"metric": "durS", "in": [5.0, 12.0], "tol": 0.05}],
+   "note": "A-PLAY H0-H11 without the creep (M3 brief 3.12, 5.1): opts are stage cm (the readability runner sits the kitten at x 0). rumpSwayPx = +-px of the pelvis column in the wiggle window (>= 10 px p-p, H-3); headDropPx = head joint drop vs the sit while stalking"},
+  {"kind": "pounce", "opts": [{"x": {"$rand": [8, 20]}}, {"x": {"$rand": [-20, -8]}}], "run": 7, "fuzzWeight": 1,
+   "interrupt": ["wander", "pickupDrop", "hover"],
+   "note": "A-PLAY: override = hunt with a fixed target and no return (apex 2.0 + 0.12 d); ends standing where it landed"},
+  {"kind": "crouch", "opts": [{}, {"x": {"$rand": [-20, 20]}}], "run": 3, "fuzzWeight": 0.5,
+   "interrupt": ["wander", "pickupDrop", "hover"],
+   "note": "A-PLAY: override = the stalk pose (holds until the next request)"},
+  {"kind": "pounceInPlace", "opts": [{"look": [6, 12, 18], "seed": {"$int": [1, 999]}}, {"look": [-6, 12, 18], "seed": {"$int": [1, 999]}}], "readabilityOpts": {"look": [5, 12, 18], "seed": {"$int": [1, 999]}}, "run": 5, "fuzzWeight": 1,
+   "interrupt": ["wander", "pickupDrop", "hover"],
+   "readability": [{"metric": "crouchDropPx", "min": 19}, {"metric": "rumpSwayPx", "min": 5}, {"metric": "pounceForwardPx", "min": 29}, {"metric": "allPawsAirS", "min": 0.12}, {"metric": "rootRisePx", "min": 14}, {"metric": "durS", "in": [3.5, 4.5], "tol": 0.05}],
+   "note": "A-PLAY v2 (M3 brief 3.13): replaces the core row; buttWiggleAmpPx (whole-run pelvis.x, hop-contaminated) -> rumpSwayPx in the wiggle window"},
+  {"kind": "wiggle", "opts": [{"look": [6, 12, 18], "seed": {"$int": [1, 999]}}, {"look": [-6, 12, 18], "seed": {"$int": [1, 999]}}], "readabilityOpts": {"look": [5, 12, 18], "seed": {"$int": [1, 999]}}, "run": 3.2, "fuzzWeight": 1,
+   "interrupt": ["wander", "pickupDrop", "hover"],
+   "readability": [{"metric": "rumpSwayPx", "min": 6}, {"metric": "foreHopPx", "min": 14}, {"metric": "durS", "in": [1.8, 2.8], "tol": 0.05}],
+   "note": "A-PLAY happy play bow (M3 brief 3.13): replaces the core row"}
+]

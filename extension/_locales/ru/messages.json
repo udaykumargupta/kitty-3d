@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Kitty 3D – Виртуальный котёнок: милый питомец в браузере",
+    "description": "Extension name in the Chrome Web Store and chrome://extensions (max 75 characters). Keep the brand \"Kitty 3D\"."
+  },
+  "extDesc": {
+    "message": "Милый реалистичный 3D-котёнок живёт на ваших веб-страницах. Погладьте его, и он замурлычет; он спит, играет и ловит курсор.",
+    "description": "Store summary shown in search results (max 132 characters)."
+  }
+}

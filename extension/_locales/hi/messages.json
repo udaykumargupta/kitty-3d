@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Kitty 3D – वर्चुअल बिल्ली: आपके ब्राउज़र में प्यारा पालतू",
+    "description": "Extension name in the Chrome Web Store and chrome://extensions (max 75 characters). Keep the brand \"Kitty 3D\"."
+  },
+  "extDesc": {
+    "message": "आपके वेब पेजों पर रहने वाला एक प्यारा 3D बिल्ली का बच्चा। सहलाएँ तो घुरघुराता है; यह सोता है, खेलता है और कर्सर का पीछा करता है।",
+    "description": "Store summary shown in search results (max 132 characters)."
+  }
+}

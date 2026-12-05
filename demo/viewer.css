@@ -1,0 +1,23 @@
+:root { color-scheme: light dark; }
+html, body { margin: 0; height: 100%; overflow: hidden; font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+body { background: #ffffff; color: #222; }
+body.bg-dark, body.bg-dark-article { background: #16181d; color: #d8d8d8; }
+body.bg-checker {
+  background-color: #fff;
+  background-image: linear-gradient(45deg, #d9d9d9 25%, transparent 25%), linear-gradient(-45deg, #d9d9d9 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #d9d9d9 75%), linear-gradient(-45deg, transparent 75%, #d9d9d9 75%);
+  background-size: 24px 24px;
+  background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+}
+.page { position: absolute; inset: 0; }
+.article { max-width: 640px; margin: 40px auto 0; padding: 0 24px; font: 17px/1.65 Georgia, "Times New Roman", serif; }
+.article h1 { font: 700 30px/1.2 system-ui, -apple-system, sans-serif; margin: 0 0 6px; }
+.article .byline { color: #777; font: 13px system-ui, sans-serif; margin: 0 0 22px; }
+body.bg-dark-article .article .byline { color: #8a8f98; }
+#c { position: absolute; left: 0; top: 0; display: block; touch-action: none; cursor: grab; }
+#c:active { cursor: grabbing; }
+.ui { position: absolute; left: 8px; top: 8px; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center;
+  padding: 6px 10px; border-radius: 10px; background: rgba(250, 248, 245, 0.88); color: #222; box-shadow: 0 1px 6px rgba(0,0,0,0.15); max-width: calc(100% - 40px); }
+.ui select, .ui button { font: inherit; }
+.stats { color: #666; font-variant-numeric: tabular-nums; }
+body.noui .ui { display: none; }

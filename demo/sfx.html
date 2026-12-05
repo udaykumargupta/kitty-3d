@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mochi sound and effects bench (dev only)</title>
+<style>
+  :root { color-scheme: light dark; --bg: #faf7f2; --fg: #2b2622; --mut: #7a716a; --card: #fff; --line: #e6ddd3; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1d1a18; --fg: #eee6de; --mut: #a59a90; --card: #262220; --line: #3a3430; } }
+  body { margin: 0; padding: 24px 16px; font: 15px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; } p { color: var(--mut); margin: 0 0 16px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; align-items: center; }
+  button { font: inherit; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; }
+  button[aria-pressed="true"] { background: #f2d8c2; color: #2b2622; }
+  pre { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font-size: 12px; overflow: auto; max-height: 220px; }
+  #stage { position: relative; height: 200px; border: 1px dashed var(--line); border-radius: 12px; overflow: hidden; }
+  #stage .dot { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: #c98a5a; }
+</style></head>
+<body><main>
+  <h1>Mochi sound and effects bench</h1>
+  <p>Dev-only page. A press anywhere unlocks audio (the extension unlocks only on a press on the kitten).</p>
+  <div class="row"><button data-k="mew">mew</button><button data-k="meow">meow</button><button data-k="trill">trill</button><button id="thump">thump</button></div>
+  <div class="row"><button id="purr" aria-pressed="false">purr (breath-driven)</button><label>level <input id="lvl" type="range" min="0" max="1" step="0.05" value="0.8"></label></div>
+  <div class="row"><label><input id="en" type="checkbox" checked> sound</label><button id="cancel">cancel</button><button id="hide">simulate hidden 2 s</button></div>
+  <div class="row"><button id="hearts" aria-pressed="false">hearts</button><button id="zs" aria-pressed="false">z's</button><label><input id="red" type="checkbox"> reduced</label><label><input id="fxen" type="checkbox" checked> effects</label></div>
+  <div id="stage"><div class="dot" id="crown"></div></div>
+  <pre id="dbg">-</pre>
+</main>
+<script src="../extension/kitten/sound.js"></script>
+<script src="../extension/app/effects.js"></script>
+<script src="sfx.js"></script>
+</body></html>

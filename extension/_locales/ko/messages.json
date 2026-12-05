@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Kitty 3D – 귀여운 아기 고양이: 브라우저 속 가상 반려묘",
+    "description": "Extension name in the Chrome Web Store and chrome://extensions (max 75 characters). Keep the brand \"Kitty 3D\"."
+  },
+  "extDesc": {
+    "message": "웹페이지에 사는 귀엽고 사실적인 3D 아기 고양이. 쓰다듬으면 골골송을 부르고, 낮잠을 자고, 놀고, 커서를 쫓아다녀요.",
+    "description": "Store summary shown in search results (max 132 characters)."
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Kitty 3D – Sanal Kedi: tarayıcınızda sevimli bir yavru kedi",
+    "description": "Extension name in the Chrome Web Store and chrome://extensions (max 75 characters). Keep the brand \"Kitty 3D\"."
+  },
+  "extDesc": {
+    "message": "Web sayfalarınızda yaşayan sevimli ve gerçekçi bir 3D yavru kedi. Okşayınca mırlar; uyur, oynar ve imlecinizi kovalar.",
+    "description": "Store summary shown in search results (max 132 characters)."
+  }
+}

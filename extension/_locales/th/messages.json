@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Kitty 3D – แมวเสมือน: ลูกแมวน่ารักในเบราว์เซอร์ของคุณ",
+    "description": "Extension name in the Chrome Web Store and chrome://extensions (max 75 characters). Keep the brand \"Kitty 3D\"."
+  },
+  "extDesc": {
+    "message": "ลูกแมว 3D น่ารักและสมจริงที่อาศัยอยู่บนหน้าเว็บของคุณ ลูบแล้วจะครางเบาๆ มันงีบหลับ เล่น และไล่ตามเคอร์เซอร์",
+    "description": "Store summary shown in search results (max 132 characters)."
+  }
+}

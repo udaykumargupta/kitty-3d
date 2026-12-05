@@ -1,0 +1,12 @@
+[
+  {
+    "kind": "pet",
+    "note": "A-PET: not a request kind. The pet hook runs while the App calls anim.setPetting(level, hand). A tool that knows the 'petting' field requests 'sit', then drives setPetting on every frame with a hand swept across the head (sweepCm at hz, 'above'/'front' cm from the head joint) for 'run' s and interrupts it; a tool that does not know it reports the entry pending (supports('pet') is false). tools/motion-pet.mjs runs this sweep itself (wander / pickupDrop at 0.1-6 s, paired no-pet controls).",
+    "petting": { "level": 0.8, "hand": { "part": "head", "sweepCm": 1.8, "hz": 1.2, "above": 1.6, "front": 0.6 }, "release": "at the interrupt (a press ends the session)" },
+    "pre": [{ "request": "sit", "run": 2 }],
+    "run": 6,
+    "fuzzWeight": 0,
+    "interrupt": ["wander", "pickupDrop"],
+    "readability": [{ "metric": "earTipTravelPx", "window": [1.2, 2.1], "min": 9, "note": "first cheek bunt at ~1.2 s" }]
+  }
+]

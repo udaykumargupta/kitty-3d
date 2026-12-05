@@ -1,0 +1,20 @@
+# Generated screenshots, reports and e2e scratch copies
+artifacts/
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.log
+
+# Nothing is installed in this project, but keep stray installs out of the repo
+node_modules/
+
+# local-only reference images/frames for look-dev (never shipped, not ours to redistribute)
+reference/
+
+# Local backups, built packages and the store upload zip (rebuilt from extension/)
+_old/
+**/_old/
+dist/
+store/upload/

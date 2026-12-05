@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Kitty 3D – かわいい子猫：ブラウザで暮らすバーチャルペットの猫",
+    "description": "Extension name in the Chrome Web Store and chrome://extensions (max 75 characters). Keep the brand \"Kitty 3D\"."
+  },
+  "extDesc": {
+    "message": "ウェブページに住む、リアルでかわいい3Dの子猫。なでるとゴロゴロと喉を鳴らし、お昼寝したり、遊んだり、カーソルを追いかけたりします。",
+    "description": "Store summary shown in search results (max 132 characters)."
+  }
+}

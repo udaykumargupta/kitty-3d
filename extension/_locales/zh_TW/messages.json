@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Kitty 3D – 可愛的小貓：瀏覽器裡的虛擬寵物貓",
+    "description": "Extension name in the Chrome Web Store and chrome://extensions (max 75 characters). Keep the brand \"Kitty 3D\"."
+  },
+  "extDesc": {
+    "message": "一隻住在網頁上的逼真可愛3D小貓。摸摸牠就會發出呼嚕聲；牠會打盹、玩耍，還會追著你的游標跑。",
+    "description": "Store summary shown in search results (max 132 characters)."
+  }
+}

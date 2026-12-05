@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mochi — motion lab</title>
+<link rel="stylesheet" href="motion.css">
+</head>
+<body>
+<div id="stage" class="stage">
+  <canvas id="gl"></canvas>
+  <canvas id="ov"></canvas>
+</div>
+<div id="ui" class="ui">
+  <div class="row" id="actions"></div>
+  <div class="row">
+    <label>View <select id="view"><option>side</option><option>front</option><option>three-quarter</option><option>top</option></select></label>
+    <label>Render <select id="render"><option value="fur">furry kitten</option><option value="capsule">capsule skeleton</option><option value="both">fur + bones</option></select></label>
+    <label>Speed <select id="speed"><option value="1">1×</option><option value="0.5">½×</option><option value="0.25">¼×</option><option value="0.1">0.1×</option></select></label>
+    <label><input type="checkbox" id="trails" checked> foot trails</label>
+    <label><input type="checkbox" id="look"> look at cursor</label>
+    <label><input type="checkbox" id="pet"> petting</label>
+    <button id="pause" type="button">Pause</button>
+    <label>Scrub <input type="range" id="scrub" min="0" max="1" step="0.001" value="1"></label>
+    <span id="info" class="info"></span>
+  </div>
+</div>
+<canvas id="strip" class="strip" hidden></canvas>
+<script src="../extension/engine/math.js"></script>
+<script src="../extension/kitten/skeleton.js"></script>
+<script src="../extension/engine/gl.js"></script>
+<script src="../extension/engine/shaders.js"></script>
+<script src="../extension/engine/renderer.js"></script>
+<script src="../extension/kitten/coats.js"></script>
+<script src="../extension/kitten/mesh-data.js"></script>
+<script src="../extension/kitten/model.js"></script>
+<script src="../extension/kitten/ik.js"></script>
+<script src="../extension/kitten/gait.js"></script>
+<script src="../extension/kitten/animator.js"></script>
+<script src="../extension/kitten/kinds-rest.js"></script>
+<script src="../extension/kitten/kinds-self.js"></script>
+<script src="../extension/kitten/kinds-pet.js"></script>
+<script src="../extension/kitten/kinds-carry.js"></script>
+<script src="../extension/kitten/kinds-play.js"></script>
+<script src="motion.js"></script>
+</body>
+</html>

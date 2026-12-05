@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Kitty 3D – Kucing Virtual: anak kucing lucu di browser Anda",
+    "description": "Extension name in the Chrome Web Store and chrome://extensions (max 75 characters). Keep the brand \"Kitty 3D\"."
+  },
+  "extDesc": {
+    "message": "Anak kucing 3D yang lucu dan realistis di halaman web Anda. Elus dan ia mendengkur; ia tidur, bermain, dan mengejar kursor.",
+    "description": "Store summary shown in search results (max 132 characters)."
+  }
+}

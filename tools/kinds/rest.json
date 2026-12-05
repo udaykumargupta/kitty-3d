@@ -1,0 +1,10 @@
+[
+  {"kind": "loaf", "run": 3, "fuzzWeight": 1, "interrupt": ["wander", "pickupDrop", "hover"],
+   "readability": [{"metric": "headDropPx", "at": 2.8, "min": 20}]},
+  {"kind": "sleep", "opts": [{"skipLoaf": true, "skipCircle": true}, {}], "pre": [{"request": "loaf", "run": 2.5}], "run": 34, "fuzzWeight": 1,
+   "interrupt": ["wander", "pickupDrop", "hover", "wake"],
+   "readability": [{"metric": "eyeAperturePx", "at": 33, "max": 0}, {"metric": "silhouetteHeightPx", "at": 33, "in": [70, 85]},
+                   {"metric": "silhouetteWidthPx", "at": 33, "in": [120, 135]}, {"metric": "chinDropPx", "window": [3, 12], "agg": "range", "in": [7, 11]}]},
+  {"kind": "wake", "opts": [{"mode": "approach"}, {"mode": "full"}, {"mode": "stir"}], "pre": [{"request": "sleep", "run": 34}], "run": 9, "fuzzWeight": 1,
+   "interrupt": ["wander", "pickupDrop", "hover"]}
+]

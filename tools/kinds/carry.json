@@ -1,0 +1,7 @@
+[
+  {"kind": "pickup", "run": 1.5, "fuzzWeight": 1, "interrupt": ["wander", "pickupDrop", "hover"],
+   "note": "A-CARRY override: lift-off (hang 0->1 in 0.30 s about the scruff, front paws first); 'carried' from frame 1; the interrupt sweep lets go through the core 'request while carried' path"},
+  {"kind": "drop", "opts": [{"vx": {"$rand": [-60, 60]}, "vy": {"$rand": [-20, 30]}}, {"vx": 0, "vy": 0}], "pre": [{"request": "pickup", "run": 1.0}],
+   "run": 1.8, "fuzzWeight": 1, "interrupt": ["wander", "pickupDrop", "hover"],
+   "note": "A-CARRY override: release (vx clamp +/-60, vy +/-40), chest-first righting, front-paws-first landing, recover to the sit; a click during the fall starts at the landing, a pickup during the land re-lifts"}
+]

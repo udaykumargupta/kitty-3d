@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mochi — model viewer</title>
+<link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+<div id="page" class="page">
+  <article id="article" class="article" hidden>
+    <h1>The quiet art of doing nothing</h1>
+    <p class="byline">A short essay · 4 min read</p>
+    <p>Most afternoons the light comes in low across the desk, and for a few minutes everything in the room seems
+    to agree to slow down. The kettle ticks as it cools. Somewhere a page turns. It is in these moments that the
+    smallest creatures teach us the most about patience: how to sit, how to watch, how to wait for nothing in
+    particular and be perfectly content when it arrives.</p>
+    <p>We spend so much effort filling time that we forget it can simply be lived in. A warm patch of floor, a
+    window, a sound outside worth turning an ear toward. None of it needs to be optimised. All of it is enough.</p>
+    <p>Tomorrow there will be lists again. Today there is this: the sun, the quiet, and the slow blink of someone
+    who trusts you.</p>
+  </article>
+</div>
+<canvas id="c"></canvas>
+<div id="ui" class="ui">
+  <label>Coat <select id="coat"></select></label>
+  <label>Pose <select id="pose"></select></label>
+  <label>Quality <select id="quality"><option>high</option><option>medium</option><option>low</option></select></label>
+  <label>Page <select id="bg"><option value="white">white page</option><option value="dark">dark page</option><option value="checker">checker</option><option value="article">article</option><option value="dark-article">dark article</option></select></label>
+  <label>Debug <select id="debug"><option value="0">none</option><option value="1">clay (no fur)</option><option value="2">fur length / AO</option></select></label>
+  <button id="reset" type="button">Reset view</button>
+  <span id="stats" class="stats"></span>
+</div>
+<script src="../extension/engine/math.js"></script>
+<script src="../extension/kitten/skeleton.js"></script>
+<script src="../extension/engine/gl.js"></script>
+<script src="../extension/engine/shaders.js"></script>
+<script src="../extension/engine/renderer.js"></script>
+<script src="../extension/kitten/coats.js"></script>
+<script src="../extension/kitten/mesh-data.js"></script>
+<script src="../extension/kitten/model.js"></script>
+<script src="model-poses.js"></script>
+<script src="viewer.js"></script>
+</body>
+</html>

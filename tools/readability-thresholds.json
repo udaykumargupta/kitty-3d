@@ -1,0 +1,31 @@
+{
+  "_doc": "M2 FROZEN page-scale readability thresholds (M2-PLAN.md section 4.4). Read by tools/motion-readability.mjs (animation builder) and the e2e 'hover-readable' scenario (app builder). Units: css px at the DEFAULT page framing (canvas 384x240 css, default camera, 9.6 css px per cm at stage z=0), measured with view.project() on joint positions relative to the same joint in the settled home sit of the same run (life frozen: anim.debug.lifeScale=0). 'vis' = fraction of the named phase's frames in which view.hitTest() at the projected joint returns a bone of the same leg (hand*/fingers*/forearm* for fore legs; foot*/toes*/shin* for hind legs). Thresholds may only be raised during M2, never lowered, without the orchestrator. M4 (A-PLAY, M3 brief 3.13/5.1, lead-approved): pounceInPlace buttWiggleAmpPx (whole-run pelvis.x, contaminated by the hop) replaced by rumpSwayPx measured in the wiggle window (+-px, >= 5 = 10 px p-p); wiggle rumpSwayPx 6 / foreHopPx 14; roll bodyRollDeg 120 / pawsUpPx 35; duration bands widened to pounceInPlace 3.5-4.5, wiggle 1.8-2.8, roll 2.6-3.4 s.",
+  "pxPerCm": 9.6,
+  "sitHeightPx": 130,
+  "kinds": {
+    "dance":         { "rootRisePx": 19, "allPawsAirS": 0.10, "lateralPerHopPx": 29, "archCm": 1.2, "foreExtMin": 0.90, "silhouetteHeightGainPx": 8, "yawSideOnDeg": [55, 95], "durS": [3.0, 4.5] },
+    "bat":           { "pawAboveFloorPx": 77, "pawOutsideSitSilhouettePx": 14, "strikes": [2, 3], "strikeOutS": [0.08, 0.16], "vis": 0.8, "durS": [1.2, 2.2] },
+    "groom":         { "pawToMouthCm": 1.2, "pawAboveFloorPx": 58, "licks": [3, 5], "lickHz": [2.5, 4.0], "wipes": [1, 2], "wipePawPastEyeLinePx": 10, "vis": 0.6, "durS": [2.0, 3.2] },
+    "stretch":       { "chestDropPx": 29, "rumpAboveChestCm": 2.5, "forePawForwardPx": 29, "hindExtMin": 0.85, "holdS": 0.8, "durS": [3.0, 4.2] },
+    "knead":         { "pawLiftPx": 11, "presses": [4, 8], "bodyRockPx": 3, "vis": 0.8, "durS": [2.0, 3.5] },
+    "headTilt":      { "headRollDeg": 25, "earTipMovePx": 11, "durS": [2.0, 3.5] },
+    "pawLifts":      { "pawLiftPx": 11, "lifts": [4, 6], "chestBobPx": 2, "vis": 0.8, "durS": [2.0, 2.8] },
+    "slowBlink":     { "lidClose": 0.85, "headDipPx": 6, "durS": [1.2, 2.0] },
+    "pounceInPlace": { "crouchDropPx": 19, "rumpSwayPx": 5, "pounceForwardPx": 29, "allPawsAirS": 0.12, "rootRisePx": 14, "durS": [3.5, 4.5] },
+    "wiggle":        { "rumpSwayPx": 6, "foreHopPx": 14, "durS": [1.8, 2.8] },
+    "roll":          { "bodyRollDeg": 120, "pawsUpPx": 35, "durS": [2.6, 3.4] }
+  },
+  "walk": {
+    "_doc": "cruise = speed 11-14 cm/s, side-on, after 1 s of steady walking",
+    "strideCm": [6.0, 7.5],
+    "freqHz": [1.7, 2.2],
+    "foreLiftCm": [1.2, 1.6],
+    "hindLiftCm": [1.0, 1.4],
+    "pelvisRiseVsM1Cm": 0.6,
+    "shoulderRiseVsM1Cm": 0.4,
+    "reachGuardDropMaxCm": 0.1,
+    "reachGuardDropFramesMax": 0.05,
+    "foreExtMidStance": [0.88, 0.975],
+    "bellyGapGainPx": 5
+  }
+}

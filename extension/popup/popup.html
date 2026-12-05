@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=320">
+  <meta name="color-scheme" content="light dark">
+  <title>Kitty 3D</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body class="preload">
+  <main class="app">
+    <!-- 320×144 hero card. The live 3D preview goes inside #hero; hide #hero-art once it renders. -->
+    <section class="hero" id="hero" aria-label="Kitten preview">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="hero-floor" aria-hidden="true"></div>
+      <img class="hero-art" id="hero-art" src="../icons/icon-128.png" alt="" width="80" height="80">
+    </section>
+
+    <header class="head">
+      <div class="who">
+        <div class="name-wrap">
+          <label class="visually-hidden" for="name">Kitten’s name</label>
+          <input class="name" id="name" type="text" maxlength="24" autocomplete="off" spellcheck="false"
+                 value="Kitty" enterkeyhint="done" title="Rename your kitten">
+          <svg class="name-pencil" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path d="M11.2 2.3a1.5 1.5 0 0 1 2.1 0l.4.4a1.5 1.5 0 0 1 0 2.1L6.1 12.4 3 13l.6-3.1 7.6-7.6Z"
+                  fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <p class="status" role="status"><span class="dot" aria-hidden="true"></span><span id="status-text">Kitty is off</span></p>
+      </div>
+      <label class="switch switch-big" title="Turn the kitten on or off">
+        <input type="checkbox" role="switch" id="enabled" aria-describedby="status-text">
+        <span class="track" aria-hidden="true"><span class="knob"></span></span>
+        <span class="visually-hidden">Show the kitten on web pages</span>
+      </label>
+    </header>
+
+    <section class="card coats" hidden>   <!-- [one kitten] a single coat: no picker -->
+      <div class="label-row">
+        <span class="label" id="coat-label">Coat</span>
+        <span class="coat-name" id="coat-name" aria-hidden="true">Ginger tabby</span>
+      </div>
+      <div class="swatches" id="coats" role="radiogroup" aria-labelledby="coat-label"></div>
+    </section>
+
+    <section class="card rows">
+      <div class="row seg-row">
+        <span class="row-label" id="size-label">Size</span>
+        <div class="segmented" id="size" role="radiogroup" aria-labelledby="size-label">
+          <label title="Small"><input type="radio" name="size" value="small" aria-label="Small"><span aria-hidden="true">S</span></label>
+          <label title="Medium"><input type="radio" name="size" value="medium" aria-label="Medium"><span aria-hidden="true">M</span></label>
+          <label title="Large"><input type="radio" name="size" value="large" aria-label="Large"><span aria-hidden="true">L</span></label>
+        </div>
+      </div>
+      <label class="row">
+        <span class="row-text"><span class="row-label">Sound</span><span class="note sub" id="sound-note">Mews when clicked, purrs when petted</span></span>
+        <span class="switch"><input type="checkbox" role="switch" id="sound" aria-describedby="sound-note"><span class="track" aria-hidden="true"><span class="knob"></span></span></span>
+      </label>
+      <label class="row">
+        <span class="row-text"><span class="row-label">Roam freely</span><span class="note sub" id="roam-note">Strolls and naps along the bottom</span></span>
+        <span class="switch"><input type="checkbox" role="switch" id="roam" aria-describedby="roam-note"><span class="track" aria-hidden="true"><span class="knob"></span></span></span>
+      </label>
+      <label class="row">
+        <span class="row-text"><span class="row-label">Cute effects</span><span class="note sub" id="effects-note">Hearts when purring, z's when asleep</span></span>
+        <span class="switch"><input type="checkbox" role="switch" id="effects" aria-describedby="effects-note"><span class="track" aria-hidden="true"><span class="knob"></span></span></span>
+      </label>
+    </section>
+
+    <section class="card rows">
+      <label class="row" id="hide-row">
+        <span class="hide-text">
+          <span class="row-label hide-label">Hide on <span class="host" id="hide-host">this site</span></span>
+          <span class="note" id="hide-note" hidden></span>
+        </span>
+        <span class="switch"><input type="checkbox" role="switch" id="hide"><span class="track" aria-hidden="true"><span class="knob"></span></span></span>
+      </label>
+      <details class="advanced" id="advanced">
+        <summary><span>Advanced</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
+        <div class="row seg-row">
+          <span class="row-label" id="quality-label">Quality</span>
+          <div class="segmented" id="quality" role="radiogroup" aria-labelledby="quality-label" aria-describedby="quality-note"
+               title="Auto lowers the detail when your computer is busy">
+            <label><input type="radio" name="quality" value="auto"><span>Auto</span></label>
+            <label><input type="radio" name="quality" value="high"><span>High</span></label>
+            <label><input type="radio" name="quality" value="low"><span>Low</span></label>
+          </div>
+        </div>
+        <span class="visually-hidden" id="quality-note">Auto lowers the detail when your computer is busy.</span>
+      </details>
+    </section>
+
+    <footer class="tip" id="tip">Stroke the head to pet · click for a little walk · rest the pointer for a trick<span id="tip-carry" hidden></span><span id="tip-keys"> · <kbd id="shortcut">Alt+Shift+K</kbd></span></footer>
+  </main>
+  <script src="../shared/settings.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
