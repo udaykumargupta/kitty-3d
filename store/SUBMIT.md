@@ -13,7 +13,7 @@ Everything to upload is in this `store/` folder. The steps marked **(you)** need
 ## 2. Create the item
 
 1. In the dashboard click **New item**.
-2. Upload `store/upload/kitty-3d-2.0.0-store.zip`.
+2. Upload `store/upload/kitty-3d-2.3.0-store.zip`. If you already created the item with an earlier zip, open the item, go to **Package** and upload the 2.3.0 zip in its place.
 
 ## 3. Fill in the tabs
 

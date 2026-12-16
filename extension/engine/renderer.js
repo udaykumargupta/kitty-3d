@@ -39,6 +39,8 @@
   const PITCH = 10 * DEG;
   // default framing: the canvas is FRAME.span cm tall at z = 0 and the ground line sits FRAME.ground cm below its top
   const FRAME = Object.freeze({ span: 25, ground: 21 });
+  // [roam] page-roaming camera (view.setPageCamera(1)): steeper, longer lens, origin row higher (ROAM-DESIGN 2.1)
+  const PAGE_CAMERA = Object.freeze({ pitch: 30, fov: 8, ground: 15 });   // fov 8: ROAM-DESIGN amendment (motion, drift gate)
   const UBO = { frame: 0, bones: 1, coat: 2 };
   const TEX = { strands: 0, noise: 1, composite: 2 };
 
@@ -151,6 +153,7 @@
       this.time = 0;
       this.cam = null;
       this._imgOff = [0, 0];   // [M2 I1] post-projection image shift in css px (page placement: sub-pixel + edge clamp)
+      this._pageT = 0;         // [roam] page camera blend (0 = the default framing, byte-identical)
       this.debug = 0;
       this.furScale = 1;
       this.look = { clump: 0.7, sigma: 2.0, flyaway: 0.5 };   // [push-r9 body] sigma 1.6 -> 2.0: deeper self-shadow inside the coat   // [look-B] calmer halo, a little more clumping
@@ -820,6 +823,18 @@
 
     get imageOffset() { return [this._imgOff[0], this._imgOff[1]]; }
 
+    /** [roam] Blend the default framing toward the page-roaming camera (PAGE_CAMERA: pitch 30, fov 8, ground 15 cm),
+     *  t in [0, 1] (linear in t; the App applies its own easing). t = 0 runs the default branch unchanged
+     *  (byte-identical) and setting 0 when already 0 does not touch the camera. Ignored while setCamera() is active. */
+    setPageCamera(t) {
+      const v = Math.max(0, Math.min(1, Number(t) || 0));
+      if (v === this._pageT) return;
+      this._pageT = v;
+      this._updateCamera();
+    }
+
+    get pageCamera() { return this._pageT; }
+
     /** true: fur shells use the full-resolution body instead of the decimated LOD (close-up stills). */
     setFullShells(on) { this.fullShells = !!on; }
 
@@ -869,6 +884,17 @@
         eye = [0, zc * Math.sin(PITCH) - yc * Math.cos(PITCH), zc * Math.cos(PITCH) + yc * Math.sin(PITCH)];
         target = [0, eye[1] - Math.sin(PITCH) * zc, eye[2] - Math.cos(PITCH) * zc];
         near = 20; far = 160;
+        if (this._pageT > 0) {   // [roam] page camera: pitch/ground/half-fov lerp toward PAGE_CAMERA, same 1 cm scale
+          const u = this._pageT, PC = PAGE_CAMERA;
+          const pitch = (10 + (PC.pitch - 10) * u) * DEG, ground = FRAME.ground + (PC.ground - FRAME.ground) * u;
+          const tanH = t + (Math.tan((PC.fov / 2) * DEG) - t) * u;
+          const y0 = 1 - (2 * ground) / FRAME.span, delta = Math.atan(-y0 * tanH);
+          const D0 = Math.hypot(eye[0], eye[1], eye[2]), D = (D0 * t) / tanH;
+          eye = [0, D * Math.sin(pitch + delta), D * Math.cos(pitch + delta)];
+          const dc = D * Math.cos(delta);
+          target = [0, eye[1] - dc * Math.sin(pitch), eye[2] - dc * Math.cos(pitch)];
+          fov = 2 * Math.atan(tanH); near = (20 * D) / D0; far = (160 * D) / D0;
+        }
       } else {
         const c = this.cam;
         fov = c.fov * DEG;
@@ -934,5 +960,5 @@
     }
   }
 
-  MK.KittenView = { create, supported, QUALITY };
+  MK.KittenView = { create, supported, QUALITY, PAGE_CAMERA };
 })(globalThis.MochiKitten = globalThis.MochiKitten || {});

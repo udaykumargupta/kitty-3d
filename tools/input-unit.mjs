@@ -605,6 +605,62 @@ const flick = (x0, x1, y, dur) => (τ) => [x0 + (x1 - x0) * Math.min(1, τ / dur
 }
 
 // ------------------------------------------------------------------ report
+
+// ------------------------------------------------------------------ [ROAM] the kitten anywhere on the page (ROAM-DESIGN §1.4)
+// The same input with the canvas mid-page (top-left third, 1280 x 800): hover, click, stroke and carry work on the kitten
+// wherever it is; presses next to it (inside the canvas rect, outside the silhouette) are not the kitten's; no prey up there.
+{
+  const DX = 300 - 500, DY = 150 - 560;          // canvas (500, 560) → (300, 150)
+  const H2 = { x: HEAD.x + DX, y: HEAD.y + DY };
+  const env = loadMK();
+  const { MK, win } = env;
+  const canvas = counted(new EventTarget(), env.tally);
+  canvas.setPointerCapture = () => {}; canvas.releasePointerCapture = () => {};
+  const overlay = { canvas, left: 300, top: 150, W: 384, H: 240, interactive: false, cursorKind: 'grab',
+    setInteractive(v) { this.interactive = !!v; }, setCursor(k) { this.cursorKind = k; }, get cursor() { return this.interactive ? this.cursorKind : 'default'; } };
+  const input = MK.Interaction.create({ overlay, hit: (x, y) => kittenHit(x - DX, y - DY), neckBaseY: () => (800 - NECK_Y_PX) / 9.6, head: () => [H2.x, H2.y] });
+  const log = []; let t = 0;
+  const frame = () => { t += DT; for (const e of input.frame(DT, true)) log.push({ t, ...e }); };
+  const step = (sec) => { for (let i = 0; i < Math.round(sec / DT); i++) frame(); };
+  const move = (x, y, p = {}) => win.dispatchEvent(ev('pointermove', { clientX: x, clientY: y, ...p }));
+  const all = (ty, after = -1) => log.filter((e) => e.type === ty && e.t > after);
+  // hover onto the body: interactive (grab cursor) only over the kitten
+  move(H2.x - 200, H2.y); step(0.2);
+  const offBefore = overlay.interactive;
+  move(690 + DX, 740 + DY); step(0.2);
+  const onBody = overlay.interactive;
+  move(520 + DX, 600 + DY); step(0.2);   // inside the canvas rect, not the kitten
+  check(!offBefore && onBody && !overlay.interactive, 'ROAM mid-page: the canvas takes the pointer only over the kitten (clicks next to it reach the page)');
+  // click on the kitten
+  input.synth.press(690 + DX, 740 + DY); frame(); input.synth.release(); frame();
+  const ck = all('click');
+  check(ck.length === 1 && Math.abs(ck[0].x - (690 + DX)) < 1e-9 && Math.abs(ck[0].y - (740 + DY)) < 1e-9, 'ROAM mid-page: a click on the kitten → click at the page point', ck[0]);
+  // a press next to the kitten (inside the canvas rect) is not a kitten click
+  const n0 = all('click').length;
+  // (the canvas is pointer-events: none there, so only the window sees the press)
+  move(520 + DX, 600 + DY, { buttons: 1 }); win.dispatchEvent(ev('pointerdown', { clientX: 520 + DX, clientY: 600 + DY, buttons: 1 })); frame();
+  win.dispatchEvent(ev('pointerup', { clientX: 520 + DX, clientY: 600 + DY })); frame(); step(0.3);
+  check(all('click').length === n0 && all('drag-start').length === 0, 'ROAM mid-page: a press next to the kitten (window only) is not a kitten click');
+  step(0.6);
+  // stroke the head → pet-start
+  move(H2.x + 30, H2.y); frame();
+  const t0 = t;
+  const dur = input.synth.stroke({ x: H2.x, y: H2.y, amp: 22, period: 0.75, dur: 2 });
+  step(dur);
+  const ps = all('pet-start', t0)[0];
+  check(ps && ps.t - t0 <= 1.0, 'ROAM mid-page: stroking the head → pet-start ≤ 1.0 s', ps && ps.t - t0);
+  step(1.5);
+  // carry: press + drag + release far up the page → drag-start / drag-move / drag-end with the release point
+  input.synth.press(690 + DX, 740 + DY); frame();
+  for (let i = 1; i <= 15; i++) { input.synth.move(690 + DX + i * 8, 740 + DY - i * 3); frame(); }
+  input.synth.release(); frame();
+  const de = all('drag-end');
+  check(all('drag-start').length === 1 && all('drag-move').length >= 5 && de.length === 1 && Math.abs(de[0].x - (690 + DX + 120)) < 1e-6,
+    'ROAM mid-page: press + drag + release → drag-start, drag-move, drag-end at the release point', de[0]);
+  check(all('prey').length === 0, 'ROAM mid-page: no prey events from pointer moves up the page');
+  input.dispose();
+}
+
 const fails = results.filter((r) => !r.ok);
 if (process.argv.includes('--json')) console.log(JSON.stringify(results, null, 1));
 else {

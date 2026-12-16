@@ -35,6 +35,12 @@
   const Z_PLANT_MAX = 0.95;   // cm toward the viewer from the root: the page's bottom edge (motion-m1 review A9b)   // cm from neutral: beyond this a planted paw steps out of turn
 
   function frac(x) { return x - Math.floor(x); }
+  // [roam fix2] the snap change-over: all four paws down, or one paw in the second half of its swing (it lands as it was)
+  function snapReady(legs) {
+    let n = 0;
+    for (let i = 0; i < 4; i++) if (!legs[i].planted) { if (legs[i].u < 0.5 || ++n > 1) return false; }
+    return true;
+  }
   // swing ease: position from a velocity profile ∝ sin(πu)^0.6 (zero speed at lift-off and touchdown, low peak)
   const EASE = new Float64Array(65);
   (function () { let acc = 0; EASE[0] = 0; for (let k = 1; k <= 64; k++) { const u = (k - 0.5) / 64; acc += Math.pow(Math.sin(Math.PI * u), 0.6); EASE[k] = acc; } for (let k = 1; k <= 64; k++) EASE[k] /= acc; })();
@@ -88,6 +94,12 @@
         const spd = Math.abs(body.speed);
         // walk <-> trot: offsets and duty blend over about one stride (no phase jump)
         this.trotW += ((G === GAITS.trot ? 1 : 0) - this.trotW) * Math.min(1, dt * this.freq * 2.5);
+        // [roam fix2] opt-in (body.snapGait, page roaming only): with all four paws on the floor the gait goes over at
+        // once (no re-phasing while a leg swings: the blended change-over stretched stances and overlapped swings)
+        if (body.snapGait && snapReady(legs) && this.trotW !== (G === GAITS.trot ? 1 : 0)) {
+          this.trotW = G === GAITS.trot ? 1 : 0;
+          for (let i = 0; i < 4; i++) { let d = GAITS.trot.off[i] - GAITS.walk.off[i]; d -= Math.round(d); legs[i].prevP = frac(this.phase - (GAITS.walk.off[i] + d * this.trotW) - legs[i].jit); }
+        }
         const tw = this.trotW, Wk = GAITS.walk, Tr = GAITS.trot;
         for (let i = 0; i < 4; i++) {
           let d = Tr.off[i] - Wk.off[i]; d -= Math.round(d);
@@ -99,7 +111,8 @@
         const duty = dutyOf(Wk) + (dutyOf(Tr) - dutyOf(Wk)) * tw;
         this.duty = duty;
         const fMin = Wk.fMin + (Tr.fMin - Wk.fMin) * tw, fNom = Wk.fNom + (Tr.fNom - Wk.fNom) * tw, fMax = Wk.fMax + (Tr.fMax - Wk.fMax) * tw;
-        const vNom = Wk.vNom + (Tr.vNom - Wk.vNom) * tw, sMax = Wk.stanceMax[0] + (Tr.stanceMax[0] - Wk.stanceMax[0]) * tw;
+        const sK = body.strideK > 1 ? body.strideK : 1;   // [roam fix2] opt-in longer trot stance (the trot home), 1 everywhere else
+        const vNom = Wk.vNom + (Tr.vNom - Wk.vNom) * tw, sMax = (Wk.stanceMax[0] + (Tr.stanceMax[0] - Wk.stanceMax[0]) * tw) * sK;
         // stepping frequency rises with speed, and is at least fMin.. while turning/settling; the stance length
         // (v·duty/f) never exceeds the fore leg's stanceMax
         const turning = Math.min(1, Math.abs(body.yawRate) / 1.2);
@@ -171,7 +184,7 @@
             // Raibert landing point: neutral at touchdown + half the stance travel
             // (the half-stance lead is capped so the landing stays inside IK reach)
             let hx = body.vx * tStance * 0.5, hz = body.vz * tStance * 0.5;
-            const hl = Math.sqrt(hx * hx + hz * hz), cap = (Wk.stanceMax[i] + (Tr.stanceMax[i] - Wk.stanceMax[i]) * tw) * 0.5;
+            const hl = Math.sqrt(hx * hx + hz * hz), cap = (Wk.stanceMax[i] + (Tr.stanceMax[i] - Wk.stanceMax[i]) * tw) * 0.5 * sK;
             if (hl > cap) { hx *= cap / hl; hz *= cap / hl; }
             const lx0 = L.land[0], lz0 = L.land[2];
             neutralWorld(L.land, body, body.yaw + body.yawRate * (remain + tStance * 0.5), neutral, i,
@@ -220,8 +233,10 @@
     out[0] = root.x + c * lx + s * lz + ox;
     out[1] = neutral[3 * i + 1];
     out[2] = root.z - s * lx + c * lz + oz;
-    // never a paw spot in front of the stage plane (it would project below the page bottom; review A9b)
-    if (out[2] > root.z + Z_PLANT_MAX) out[2] = root.z + Z_PLANT_MAX;
+    // never a paw spot in front of the stage plane (it would project below the page bottom; review A9b). [roam] The
+    // plane is the home line z = 0 (absolute): identical while the root sits on it (every non-roaming path keeps
+    // root.z = 0), and a kitten walking toward the viewer up the page plants its fore paws ahead as at any heading.
+    if (out[2] > Z_PLANT_MAX) out[2] = Z_PLANT_MAX;
     return out;
   }
 

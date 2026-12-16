@@ -150,5 +150,70 @@ if (typeof App.returnPlan === 'function') {
   for (const [ms, st, want] of cases) { const got = App.returnPlan(ms, st); check(got === want, `returnPlan(${ms / 60e3} min, ${st.behaviour}/${st.state}${st.busy ? '/busy' : ''}) = ${want}`, got); }
 }
 
+// [ROAM] page roaming placement math (ROAM-DESIGN §2.2-2.4, test plan §5.3), pure: MK.App.page
+{
+  const P = App.page;
+  check(!!P && typeof P.box === 'function' && typeof P.top === 'function' && typeof P.drop === 'function', 'ROAM MK.App.page exports box / top / ground / lift / drop');
+  if (P) {
+    const med = { pxX: 9.97, pxPerCm: 9.6, ky: 5.08, H: 240, bCm: 0, ek: 12 };
+    const sizes = [[1280, 800, 102.4, 107.1], [1440, 900, 118.4, 126.8], [760, 600, 50.2, 67.7]];
+    for (const [vw, vh, wx, wz] of sizes) {
+      const b = P.box({ ...med, vw, vh });
+      check(b.ok && Math.abs(b.x1 - b.x0 - wx) < 0.3 && Math.abs(b.z1 - b.z0 - wz) < 0.3 && b.z0 < b.z1 && b.z1 < 0,
+        `ROAM box ${vw}x${vh}: ${wx} x ${wz} cm (§2.3), z0 < z1 < 0`, { w: +(b.x1 - b.x0).toFixed(2), d: +(b.z1 - b.z0).toFixed(2), z1: +b.z1.toFixed(2) });
+    }
+    const small = P.box({ ...med, vw: 640, vh: 800 }), low = P.box({ ...med, vw: 1280, vh: 380 }), bad = P.box({ ...med, vw: 1280, vh: 800, ky: NaN });
+    check(!small.ok && !low.ok && !bad.ok, 'ROAM box: too narrow (640 px) / too low (380 px) / no ky → page.ok false', [small.ok, low.ok, bad.ok]);
+    const b8 = P.box({ ...med, vw: 1280, vh: 800 });
+    check(Math.abs(b8.bandTop - (800 - 144)) < 1e-9 && Math.abs(P.box({ ...med, vw: 1280, vh: 500 }).bandTop - (500 - 115.2)) < 1e-9,
+      'ROAM drop band = lowest max(18 % vh, 12 cm) (144 px at vh 800; 115.2 px at vh 500)', b8.bandTop);
+    // identity at home: t = 0, z = 0 → today's top0 = vh − groundY − FLOOR_LIFT·pxPerCm, after device-px snapping
+    let same = 0, n = 0;
+    for (const vh of [600, 777, 800, 900, 1111]) for (const H of [180, 240, 324]) for (const d of [1, 1.25, 2, 3]) {
+      const groundY = H * 21 / 25, ppc = H / 25;
+      const top0 = vh - groundY - 1 * ppc;
+      const tp = P.top({ vh, pxPerCm: ppc, eyeZ: 0, ky: 5.08, cy: 0, groundY, H, u: 0 });
+      n++; if (Math.round(top0 * d) / d === Math.round(tp * d) / d && Math.abs(top0 - tp) < 1e-9) same++;
+    }
+    check(same === n && P.ground(201.6, 240, 0) === 201.6, 'ROAM mapping identity: t = 0, z = 0 → canvas top = today\'s top0 (60 sizes × dpr, snapped)', { same, n });
+    check(Math.abs(P.ground(201.6, 240, 1) - 144) < 1e-9 && Math.abs(P.ground(201.6, 240, 0.5) - 172.8) < 1e-9, 'ROAM origin row 201.6 px (t 0) → 144 px (t 1) at medium');
+    // canvas inside the viewport for the root anywhere in the box at t = 1 (eye on the root; ±3 cm eye lag → lens shift ≤ 16 px)
+    let inside = 0, cnt = 0, maxShift = 0;
+    for (const [vw, vh] of [[1280, 800], [1440, 900], [760, 600]]) {
+      const b = P.box({ ...med, vw, vh });
+      for (let i = 0; i <= 20; i++) {
+        const z = b.z0 + (b.z1 - b.z0) * i / 20;
+        const top = P.top({ vh, pxPerCm: 9.6, eyeZ: z, ky: 5.08, cy: 0, groundY: 201.6, H: 240, u: 1 });
+        cnt++; if (top >= 8 - 1e-9 && top + 240 <= vh - 8 + 1e-9) inside++;
+        for (const lag of [-3, 3]) {
+          const t2 = P.top({ vh, pxPerCm: 9.6, eyeZ: z + lag, ky: 5.08, cy: 0, groundY: 201.6, H: 240, u: 1 });
+          maxShift = Math.max(maxShift, Math.max(0, -t2), Math.max(0, t2 + 240 - vh));
+        }
+      }
+    }
+    check(inside === cnt && maxShift <= 16, 'ROAM t = 1: canvas inside the viewport (8 px margin) for the root anywhere in the box at 3 sizes; eye lag needs ≤ 16 px lens shift', { inside, cnt, maxShift: +maxShift.toFixed(2) });
+    // carry rebase keeps the canvas top (lift-off and mid-page drop): top = pageTop − rise(R.y)
+    let keep = 0, kn = 0;
+    for (const z of [-5, -30, -60, -100, -120]) for (const u of [0, 1]) {
+      const base = (eyeZ) => P.top({ vh: 800, pxPerCm: 9.6, eyeZ, ky: 5.08, cy: 0, groundY: 201.6, H: 240, u });
+      const y0 = 3, eye0 = z + 0.7;
+      const before = base(eye0) - y0 * 9.6;
+      const r = P.lift(z, 5.08, 9.6);
+      const after = base(eye0 + r.dz) - (y0 - r.dy) * 9.6;
+      kn++; if (Math.abs(before - after) < 0.5) keep++;
+      const yL = 25, d = P.drop({ floorY: base(eye0) + 201.6 - (u ? 144 : 201.6) + 0 * u, yL, pxPerCm: 9.6, bandTop: 656, ky: 5.08 });
+      if (d.zone === 'page') { const after2 = base(eye0 + d.dz) - (y0 + 10 - d.dy) * 9.6, before2 = base(eye0) - (y0 + 10) * 9.6; kn++; if (Math.abs(before2 - after2) < 0.5) keep++; }
+    }
+    check(keep === kn, 'ROAM rebase (lift-off, mid-page drop) keeps the canvas top within 0.5 px', { keep, kn });
+    // drop zone: landing point = lowest hanging point + 1.5 cm vs the band top
+    const z1 = P.drop({ floorY: 790.4, yL: 3, pxPerCm: 9.6, bandTop: 656, ky: 5.08 });
+    const z2 = P.drop({ floorY: 790.4, yL: 30, pxPerCm: 9.6, bandTop: 656, ky: 5.08 });
+    const z3 = P.drop({ floorY: 790.4, yL: 15.5, pxPerCm: 9.6, bandTop: 656, ky: 5.08 });   // landY = 790.4 − 14·9.6 = 656.0 → home (on the line)
+    check(z1.zone === 'home' && z1.dz === 0 && z2.zone === 'page' && Math.abs(z2.dy - 28.5) < 1e-9 && Math.abs(z2.dz + 28.5 * 9.6 / 5.08) < 1e-9 && z3.zone === 'home',
+      'ROAM drop zone: low → home (no rebase); high → page, dy = yL − 1.5, dz = −dy·pxPerCm/ky; the band line itself is home', [z1, z2, z3].map((z) => z.zone));
+    check(P.smooth(0) === 0 && P.smooth(1) === 1 && Math.abs(P.smooth(0.5) - 0.5) < 1e-12 && P.BLEND.walk === 0.8 && P.BLEND.lift === 0.5 && P.BLEND.drop === 0.8, 'ROAM camera blend: smoothstep, 0.8 (walking: the fastest; [polish] slower while the planted paws are spread in depth, <= 3 s) / 0.5 / 0.8 s');
+  }
+}
+
 console.log(`\n${n - fails}/${n} passed`);
 process.exit(fails ? 1 : 0);

@@ -77,7 +77,7 @@
     // world point (bone head) → body frame with the root rotation of the last built pose
     function boneBody(out, o, bone, h, sw) {
       const b = 16 * bone;
-      v[0] = W[b + 12] - R.x; v[1] = W[b + 13] - R.y; v[2] = W[b + 14];
+      v[0] = W[b + 12] - R.x; v[1] = W[b + 13] - R.y; v[2] = W[b + 14] - R.z;   // [fix] R.z: 0 at home (identical); a page pickup
       rz(sw * h); ry(-yawEff(h)); rx(1.32 * h);
       out[o] = v[0]; out[o + 1] = v[1]; out[o + 2] = v[2];
     }
@@ -113,6 +113,10 @@
     function carried(dt, T) {
       const ct = c.carryT, red = c.reduced;
       if (S.slowOm && ct > 0.8) { S.slowOm = false; c.restoreOmega(); }
+      if (S.yawFix && dt > 0) {   // [fix] page pickup facing away: ease the root yaw to the viewer (τ 0.15 s) inside the lift
+        R.yaw = c.wrapA(R.yaw); R.yaw -= R.yaw * (1 - Math.exp(-dt / 0.15)); R.yawRate = 0;
+        if (Math.abs(R.yaw) < 1e-3) { R.yaw = 0; S.yawFix = false; }
+      }
       const h0 = clamp(cur[P.hang], 0, 1), sw0 = R.swing;
       if (HAS_DANGLE) {
         boneBody(hipB, 0, I.thighL, h0, sw0); boneBody(hipB, 3, I.thighR, h0, sw0);
@@ -309,8 +313,10 @@
         scruff(sc);
         // reach of the body about the scruff (an outstretched tail / a stretch reaches ~15 cm, a sit's curled tail ~9):
         // the hang rotation rate is held to a surface speed, so a long kitten swings up slower than a tucked one
-        S.rExt = 6;
-        if (Number.isFinite(sc[0])) for (let k = 1; k < sk.count; k++) { const d = Math.hypot(W[16 * k + 12] - sc[0], W[16 * k + 13] - sc[1], W[16 * k + 14]); if (d > S.rExt) S.rExt = d; }
+        S.rExt = 6;   // [fix] reach measured about the root's floor depth: a mid-page kitten (z -45) swung up at a third of the rate
+        // [fix] a page pickup facing away (up the page): the body turns to face the viewer while it is lifted (never at home)
+        S.yawFix = R.z !== 0 && Math.abs(c.wrapA(R.yaw)) > PI / 2;
+        if (Number.isFinite(sc[0])) for (let k = 1; k < sk.count; k++) { const d = Math.hypot(W[16 * k + 12] - sc[0], W[16 * k + 13] - sc[1], W[16 * k + 14] - R.z); if (d > S.rExt) S.rExt = d; }
         c.contacts(cts);
         for (let i = 0; i < 4; i++) {
           lock[3 * i] = cts[i].x; lock[3 * i + 1] = cts[i].y; lock[3 * i + 2] = cts[i].z;
@@ -616,10 +622,16 @@
       const h = Math.max(0, h0 - S.lifeV * dt);
       T[P.hang] = 0; cur[P.hang] = h; vel[P.hang] = 0;
     }
+    // [roam] rebase hook: the App traded floor depth for height (R.y -= dy, grab/drag y -= dy); the scruff follow state
+    // moves with it so the next carried update does not pull the kitten back to the old floor line
+    function rebase(dy) {
+      if (!(dy === dy) || dy === 0) return;
+      S.gy -= dy; S.gpy -= dy; S.y0 -= dy;
+    }
     const ready = { pickup: true, drop: true };
     return {
       kinds: { pickup, drop },
-      hooks: { carried, carriedReplace: true, fall, fallReplace: true, land, life },
+      hooks: { carried, carriedReplace: true, fall, fallReplace: true, land, life, rebase },
       ready,
     };
   };

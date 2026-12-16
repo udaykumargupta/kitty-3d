@@ -1,0 +1,5 @@
+[
+  {"kind": "roamPage", "opts": [{"mode": "roam", "seed": {"$int": [1, 999]}}, {"mode": "roam"}, {"mode": "home"}, {"mode": "stop"}, {"mode": "home", "homeX": {"$rand": [20, 100]}}],
+   "run": 20, "fuzzWeight": 1,
+   "note": "[roam] page roaming on the floor plane (z < 0 = up the page). roam / home / stop modes; the roam box is the animator default (no setRoamBox in the fuzz). Added by the integrator (MOTION request)."}
+]

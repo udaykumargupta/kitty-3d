@@ -4,7 +4,10 @@
 //              wander:<seed>[:side|34|wide|wide34|page]  (full click-wander-return; default side; page = the page
 //              camera following the kitten like the real page canvas does)
 //              (close / close34 = follow close-ups)
-//              hover:<kind>[:front|34|side]   (every hover action from the home sit)
+//              hover:<kind>[:front|34|side|page|roam]   (every hover action from the home sit; page = 10 deg, roam = 30 deg)
+//   --T=<s>: hover film length (default 5.6); --dev: MochiKitten.__tricksDev (tricks kinds not yet READY)
+//   [hover2 fix] --hf: anim.setHoverFace(true) first (the hover loop's face); --seed=<n> (default 3); kind cue-<name>:
+//   anim.lifeCue(<name>) from the sit (cue-look = the loop's 'just looking at you' beat)
 //   --frames: also write every frame (1/fps s apart) as PNG into <outDir>/<seq>/ for ffmpeg.
 // Fixed dt 1/60, fixed seeds; no project files are written.
 import { launch, fileUrl } from './chrome.mjs';
@@ -43,6 +46,7 @@ const DEFS = `
     front: { yaw: 0, pitch: 0.1, dist: 55, target: [0, 6, 0], fov: 20 },
     front34: { yaw: 0.62, pitch: 0.14, dist: 55, target: [0, 6, 0], fov: 20 },
     page: { yaw: 0, pitch: 10 * Math.PI / 180, dist: 68.3, target: [0, 6.5, 0], fov: 20 },
+    roam: { yaw: 0, pitch: 30 * Math.PI / 180, dist: 68.3, target: [0, 6.5, 0], fov: 20 },
   };
 
   const S = lab.SEQUENCES;
@@ -63,10 +67,12 @@ const DEFS = `
         T: 12.5 };
     }
     if (base === 'hover') {
-      const kind = arg, cam = camName === 'side' ? CAMS.profile : camName === 'front' ? CAMS.front : CAMS.front34;
+      const kind = arg, cam = camName === 'roam' ? CAMS.roam : camName === 'page' ? CAMS.page : camName === 'side' ? CAMS.profile : camName === 'front' ? CAMS.front : CAMS.front34;
       return { title: 'hover: ' + kind, cam, follow: false, cx: 0,
-        setup(a) { a.setBounds(-45, 45); a.setPosition(0, 0); a.request('sit'); adv(a, 2.5); a.request(kind, { look: [5, 12, 18], seed: 3, x: 6, y: 10 }).then((r) => window.__log.push([kind, r, +a.time.toFixed(2)])); },
-        T: 5.6 };
+        setup(a) { a.setBounds(-45, 45); a.setPosition(0, 0); a.request('sit'); adv(a, 2.5); ${ARGS.hf ? "if (a.setHoverFace) a.setHoverFace(true);" : ''}
+          if (kind.startsWith('cue-')) { a.lifeCue(kind.slice(4), 1); return; }
+          a.request(kind, { look: [5, 12, 18], seed: ${+(ARGS.seed || 3)}, x: 6, y: 10 }).then((r) => window.__log.push([kind, r, +a.time.toFixed(2)])); },
+        T: ${+(ARGS.T || 5.6)} };
     }
     throw new Error('unknown seq ' + name);
   };
@@ -78,6 +84,7 @@ const summary = {};
 try {
   const page = await browser.newPage(fileUrl('demo/motion.html') + '?freeze=1', { width: Math.max(1600, COLS * W), height: 1400, dpr: 1 });
   await page.waitFor('window.lab && window.lab.ready', { timeout: 30000 });
+  if (ARGS.dev) await page.eval('MochiKitten.__tricksDev = true; 1');   // --dev: tricks kinds still READY false
   await page.eval(DEFS);
   if (ARGS.tune) await page.eval(`Object.assign(MochiKitten.Animator.TUNE, ${ARGS.tune}), 1`);
   await page.eval("(() => { const c = document.getElementById('trails'); c.checked = false; c.dispatchEvent(new Event('change')); return 1; })()");

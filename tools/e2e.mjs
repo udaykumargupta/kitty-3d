@@ -28,6 +28,8 @@ import { launch, serve } from './chrome.mjs';
 import { run as runSettingsUnit } from './shell-unit.mjs';
 import { registerM2 } from './app-e2e-m2.mjs';
 import { registerM3 } from './app-e2e-m3.mjs';
+import { registerPage } from './app-e2e-page.mjs';
+import { registerHover } from './app-e2e-hover.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ARGS = Object.fromEntries(process.argv.slice(2).map((a) => {
@@ -428,6 +430,8 @@ function coverage(png, bg = [255, 255, 255], tol = 24) {
 // ------------------------------------------------------------------ harness
 
 class Pending extends Error {}
+/** [roam] a scenario whose feature is not wired yet: reported 'skip' with the reason (never FAIL). */
+class Skip extends Error {}
 
 async function poll(fn, { timeout = 5000, interval = 80, what = 'condition' } = {}) {
   const t0 = Date.now();
@@ -619,6 +623,9 @@ class T {
   }
 
   async save(b, patch) {
+    // [roam] every pre-roam scenario pins pageWalk:false (the new switch defaults ON); page-* scenarios (opts.page)
+    // keep the default unless they set pageWalk themselves (ROAM-DESIGN 5.1 / 5.4)
+    if (!this.scenario.page && patch && typeof patch === 'object' && !('pageWalk' in patch)) patch = { ...patch, pageWalk: false };
     return b.extEval(`MochiKitten.settings.save(${JSON.stringify(patch)})`);
   }
 
@@ -642,6 +649,8 @@ class T {
   }
 
   pending(reason) { throw new Pending(reason); }
+
+  skip(reason) { throw new Skip(reason); }
 
   async shot(page, suffix = '', opts = {}) {
     const file = path.join(SHOTS, `${this.scenario.n.toString().padStart(2, '0')}-${this.scenario.id}${suffix ? `-${suffix}` : ''}.png`);
@@ -688,7 +697,7 @@ async function settled(t, p, timeout = 12000) {
 
 const ALWAYS = ['shell', 'full'];
 const SCENARIOS = [];
-const scenario = (id, title, modes, fn, opts = {}) => SCENARIOS.push({ id, title, modes, fn, n: SCENARIOS.length + 1, timeoutMs: opts.timeoutMs || SCENARIO_TIMEOUT_MS });
+const scenario = (id, title, modes, fn, opts = {}) => SCENARIOS.push({ id, title, modes, fn, n: SCENARIOS.length + 1, timeoutMs: opts.timeoutMs || SCENARIO_TIMEOUT_MS, page: !!opts.page });
 
 scenario('settings-unit', 'shared/settings.js unit tests (normalize, queue, onChange, positions)', ALWAYS, async (t) => {
   const quiet = console.log;
@@ -807,12 +816,16 @@ scenario('popup', 'Popup page: toggle, coat, size, switches, name, keyboard, liv
     status: document.getElementById('status-text').textContent,
     hideDisabled: document.getElementById('hide').disabled,
     hideNote: document.getElementById('hide-note').textContent,
-    rows: Object.fromEntries(['sound', 'roam', 'effects'].map((id) => { const r = document.getElementById(id) && document.getElementById(id).closest('.row'); return [id, r ? r.textContent.replace(/\\s+/g, ' ').trim() : null]; })),
+    rows: Object.fromEntries(['sound', 'roam', 'pagewalk', 'effects'].map((id) => { const r = document.getElementById(id) && document.getElementById(id).closest('.row'); return [id, r ? r.textContent.replace(/\\s+/g, ' ').trim() : null]; })),
     // [M4] v1 hid these three switches; version 2 shows them: a laid-out, unhidden row with a visible switch
-    shown: Object.fromEntries(['sound', 'roam', 'effects'].map((id) => { const i = document.getElementById(id), r = i && i.closest('.row'), tr = i && i.parentElement.querySelector('.track');
+    shown: Object.fromEntries(['sound', 'roam', 'pagewalk', 'effects'].map((id) => { const i = document.getElementById(id), r = i && i.closest('.row'), tr = i && i.parentElement.querySelector('.track');
       const ok = (e) => !!e && !e.closest('[hidden]') && getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility !== 'hidden' && e.getBoundingClientRect().height > 8;
       return [id, ok(r) && ok(tr)]; })),
     body: document.body.textContent,
+    // [roam] the "Walk all over the page" switch: right after "Roam freely", ON by default, described by its sub-note
+    pagewalk: (() => { const i = document.getElementById('pagewalk'), r = i && i.closest('.row'), roam = document.getElementById('roam'), rr = roam && roam.closest('.row');
+      return i ? { checked: i.checked, role: i.getAttribute('role'), described: i.getAttribute('aria-describedby'), note: (document.getElementById('pagewalk-note') || {}).textContent || null,
+        afterRoam: !!(rr && r && rr.nextElementSibling === r), label: r ? (r.querySelector('.row-label') || {}).textContent || null : null } : null; })(),
     unlabelled: [...document.querySelectorAll('input')].filter((i) => !(i.labels && i.labels.length) && !i.getAttribute('aria-label') && !i.getAttribute('aria-labelledby')).map((i) => i.id || i.name),
     height: Math.ceil(document.documentElement.getBoundingClientRect().height),
     width: Math.ceil(document.documentElement.getBoundingClientRect().width),
@@ -822,6 +835,11 @@ scenario('popup', 'Popup page: toggle, coat, size, switches, name, keyboard, liv
   t.check(dom.sizes.join() === 'small,medium,large' && dom.qualities.join() === 'auto,high,low', 'size S/M/L and quality Auto/High/Low controls');
   t.check(dom.hero[0] === 320 && dom.hero[1] >= 140 && dom.hero[1] <= 160, '#hero card ~320×150', dom.hero);
   t.check(dom.shown.sound && dom.shown.roam && dom.shown.effects, 'M4: the Sound, Roam freely and Cute effects switches are visible (v1 hid them)', dom.shown);
+  // [roam] ROAM-DESIGN 3.1: the new switch row (title, sub-note, a11y, placement, ON by default from onInstalled defaults)
+  t.check(!!dom.pagewalk && dom.shown.pagewalk, '[roam] the "Walk all over the page" switch is visible', { pagewalk: dom.pagewalk, shown: dom.shown.pagewalk });
+  t.check(dom.pagewalk.label === 'Walk all over the page' && dom.pagewalk.note === 'Explores the page; click it to call it home', '[roam] pagewalk title + sub-note copy', dom.pagewalk);
+  t.check(dom.pagewalk.role === 'switch' && dom.pagewalk.described === 'pagewalk-note' && dom.pagewalk.afterRoam, '[roam] pagewalk is a switch described by its note, in the row after "Roam freely"', dom.pagewalk);
+  t.check(dom.pagewalk.checked === true && (await st()).pageWalk === true, '[roam] pageWalk is ON by default (stored default + switch checked)', { checked: dom.pagewalk.checked, stored: (await st()).pageWalk });
   // M3 copy (brief §1.7, APP-MAIN): "Mochi is off", switch sub-notes, tip with "drag to carry" behind a constant (lead flips
   // it at INTEG once drag-carry-land passes). Until APP-MAIN publishes it the M2 copy is checked and, in full mode, the
   // scenario ends `pending` (needs unmet: popup M3 copy); shell mode stays the M2 regression check.
@@ -855,6 +873,9 @@ scenario('popup', 'Popup page: toggle, coat, size, switches, name, keyboard, liv
   await t.until(async () => (await st()).sound === false, { timeout: 1500, what: 'sound off saved' });
   await clickSel('#roam');
   await t.until(async () => (await st()).roam === false, { timeout: 1500, what: 'roam off saved' });
+  await clickSel('#pagewalk');
+  await t.until(async () => (await st()).pageWalk === false, { timeout: 1500, what: '[roam] pageWalk off saved' });
+  t.check((await st()).roam === false, '[roam] the pagewalk switch leaves "Roam freely" alone (independent keys)');
   await clickSel('#effects');
   await t.until(async () => (await st()).effects === false, { timeout: 1500, what: 'effects off saved' });
   await clickSel('#advanced summary');
@@ -880,6 +901,10 @@ scenario('popup', 'Popup page: toggle, coat, size, switches, name, keyboard, liv
   await t.until(async () => pop.eval(`!document.getElementById('enabled').checked
     && document.querySelector('input[name=size][value=small]').checked && document.getElementById('status-text').textContent === ${JSON.stringify(m3 ? 'Bean is off' : 'Bean is napping')}`), { timeout: 2000, what: 'popup reflects external storage changes' });
   t.check(true, 'popup reflects changes made elsewhere (enabled, size, status)');
+  await t.save(b, { pageWalk: true });
+  await t.until(async () => pop.eval("document.getElementById('pagewalk').checked === true"), { timeout: 2000, what: '[roam] popup reflects an external pageWalk:true' });
+  await t.save(b, { pageWalk: false });
+  await t.until(async () => pop.eval("document.getElementById('pagewalk').checked === false"), { timeout: 2000, what: '[roam] popup reflects an external pageWalk:false' });
 
   // hide-on-site row against a real tab (?tab=<id> stands in for "the tab the popup was opened over")
   await pop.goto(`chrome-extension://${b.extensionId}/popup/popup.html?tab=${tabId}`);
@@ -1317,19 +1342,18 @@ scenario('hover-action', 'Hover (no button) → a playful action after the dwell
   if (allowed.includes('dance')) t.check(a1 === 'dance', 'the first hover after mount is the dance', a1);
   await sleep(500);
   await t.shot(p, 'hover-1');
-  await homeAgain(t, p, 7000, 'first action finished, back home');
-  // the pointer keeps resting: at most 2 calm extras, then only watching
+  // [hover] the pointer keeps resting: the continuous hover loop goes on (2.1.1: ≤ 2 calm extras; lead decision 2)
   await sleep(9000);
-  const afterRest = (await rec.log()).filter((x) => isHover(x[0]) && x[1] > r1.value[1]);
+  const afterRest = (await rec.log()).filter((x) => isHover(x[0]) && x[0] !== 'hover-beat' && x[1] > r1.value[1]);
   t.note('extras', afterRest.map((x) => x[0]));
-  t.check(afterRest.length <= 2, `still pointer: ${afterRest.length} calm extra action(s) (≤ 2)`, afterRest.map((x) => x[0]));
-  t.check(afterRest.every((x) => CALM_KINDS.includes(x[0].slice(6))), 'extras are calm kinds', afterRest.map((x) => x[0]));
+  t.check(afterRest.length >= 1 && allowed.includes(afterRest[0][0].slice(6)), `still pointer: the loop goes on (${afterRest.length} more action(s) in 9 s)`, afterRest.map((x) => x[0]));
+  t.check(afterRest.every((x, i) => x[0] !== (i ? afterRest[i - 1][0] : r1.value[0])), 'no action twice in a row', afterRest.map((x) => x[0]));
   let prev = (afterRest.length ? afterRest[afterRest.length - 1][0] : r1.value[0]).slice(6);
   // B. leave and come back (twice): each new hover → a different action than the one before
   const kinds = [a1];
   for (let k = 0; k < 2; k++) {
-    await homeAgain(t, p, 7000, 'idle before leaving');
-    await p.mouse.move(away.x, away.y, { steps: 6, delay: 16 });
+    await p.mouse.move(away.x, away.y, { steps: 6, delay: 16 });   // [hover] leave first: the loop ends after the running action
+    await homeAgain(t, p, 7000, 'idle after leaving');
     await sleep(400);
     t.check((await t.info(p)).hover.over === false, 'pointer off the kitten → hover.over false');
     const tRet = await rec.now();
@@ -1344,8 +1368,8 @@ scenario('hover-action', 'Hover (no button) → a playful action after the dwell
   t.note('kinds', kinds);
   t.check((await p.eval('window.__stripClicks.length')) === strip0, 'hovering delivered no click to the page');
   // C. a click during a hover action wins
+  await p.mouse.move(away.x, away.y, { steps: 6, delay: 16 });   // [hover] leave first (the loop ends), then home
   await homeAgain(t, p, 7000, 'idle before the click-wins hover');
-  await p.mouse.move(away.x, away.y, { steps: 6, delay: 16 });
   await sleep(400);
   const tRet = await rec.now();
   await onKitten(t, p);
@@ -1490,7 +1514,8 @@ scenario('click-wander-reduced', 'prefers-reduced-motion: a click → calm in-pl
   await onKitten(t, p);
   const r = await t.until(async () => (await rec.log()).find((x) => isHover(x[0]) && x[1] > tr) || null, { timeout: 3000, interval: 50, what: 'a hover action in reduced motion' });
   const kind = r.value[0].slice(6);
-  t.check(['headTilt', 'slowBlink', 'groom', 'knead', 'bat'].includes(kind), `reduced-motion hover action "${kind}" is a calm kind`);
+  // [HOVER integ] the calm, reduced-ok kinds of the hover loop (brain HOVER_META: headRub, loafPurr, sniffUp joined) + 2.1.1's bat
+  t.check(['headTilt', 'slowBlink', 'groom', 'knead', 'bat', 'headRub', 'loafPurr', 'sniffUp'].includes(kind), `reduced-motion hover action "${kind}" is a calm kind`);
   t.check(t.problems().length === 0, 'no extension problems', t.problems());
 });
 
@@ -1560,6 +1585,9 @@ scenario('hover-blur-return', 'Pointer on the kitten, window loses focus and com
 registerM2({ scenario, kittenReady, ARGS });
 // --- Motion M3 scenarios (full mode): tools/app-e2e-m3.mjs (+ tools/sfx-e2e.mjs); `needs` → pending (brief §4)
 M3 = registerM3({ scenario, kittenReady, ARGS });
+// --- [roam] "Walk all over the page" scenarios (full mode): tools/app-e2e-page.mjs (ROAM-DESIGN 5.4); skip while unwired
+registerPage({ scenario, ARGS, MODE, VIEW, sleep });
+registerHover({ scenario });   // [hover] continuous hover loop (tools/app-e2e-hover.mjs)
 
 // ------------------------------------------------------------------ runner
 
@@ -1614,7 +1642,7 @@ async function main() {
           sleep(s.timeoutMs).then(() => { throw new Error(`scenario timed out after ${s.timeoutMs / 1000} s`); }),
         ]);
       } catch (e) {
-        if (e instanceof Pending) { r.status = 'pending'; r.error = e.message; } else { r.status = 'fail'; r.error = e.message; }
+        if (e instanceof Pending) { r.status = 'pending'; r.error = e.message; } else if (e instanceof Skip) { r.status = 'skip'; r.error = e.message; } else { r.status = 'fail'; r.error = e.message; }
       } finally {
         r.problems = t.problems();
         if (!chrome && t.browsers[0]) chrome = (await t.browsers[0].version().catch(() => ({}))).product || '';

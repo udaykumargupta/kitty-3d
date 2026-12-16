@@ -17,7 +17,7 @@ export async function openPage({ width = 1280, height = 800, frac = 0.8, dark = 
   try {
     for (let i = 0; i < 60; i++) { try { if (await b.extEval('chrome.storage.local.get("settings").then(v=>!!v.settings)', { timeout: 2500 })) break; } catch { b._swSession = null; } await sleep(200); }
     await b.extEval(`chrome.storage.local.set({kittenPos:{x:${frac},facing:0}})`);
-    await b.extEval('MochiKitten.settings.save({enabled:true, roam:false})');
+    await b.extEval('MochiKitten.settings.save({enabled:true, roam:false, pageWalk:false})');
     const p = await b.newPage(`${server.url}/${dark ? 'dark' : 'light'}`, { width, height, dpr });
     if (reduced) await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     ctx.p = p;

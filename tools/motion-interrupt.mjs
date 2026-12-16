@@ -200,6 +200,7 @@ for (const e of entries) {
     if (!ARGS.quiet) { const rs = rows.filter((r) => r.kind === e.kind && r.by === by && r.file === e.file); rs.forEach(classify); console.log(`${key} by ${by}: ${rs.filter((r) => r.pass).length}/${rs.length} pass (${rs.filter((r) => r.pass || r.passOwn).length} without inherited), worst step ${Math.max(...rs.map((r) => r.jointStep)).toFixed(3)} cm, worst G4 ${Math.max(...rs.map((r) => r.g4cm)).toFixed(3)} cm / ${Math.max(...rs.map((r) => r.g4deg)).toFixed(2)} deg`); }
   }
 }
+for (const r of rows) classify(r);   // [hover2 integ] before the groups (with --quiet the per-group classify never ran: passOwn was 0)
 const groups = {};
 for (const r of rows) {
   const k = `${r.file}:${r.kind} by ${r.by}`; const g = groups[k] || (groups[k] = { n: 0, pass: 0, passOwn: 0, jointStepMax: 0, g4cmMax: 0, g4degMax: 0, box: 0, nan: 0, bendBad: 0, stuck: 0, sitRequested: 0, failKinds: {} });
@@ -207,7 +208,6 @@ for (const r of rows) {
   g.box += r.box; g.nan += r.nan; g.bendBad += r.bendBad; g.stuck += r.stuck ? 1 : 0; g.sitRequested += r.sitRequested ? 1 : 0;
   for (const f of r.fails) { const t = f.split(' ')[0]; g.failKinds[t] = (g.failKinds[t] || 0) + 1; }
 }
-for (const r of rows) classify(r);
 const worst = rows.slice().sort((x, y) => ((y.passOwn || y.pass) ? 0 : 1) - ((x.passOwn || x.pass) ? 0 : 1) || y.jointStep - x.jointStep).slice(0, 5);   // own failures first
 const own = (r) => !r.pass && !r.passOwn;
 const packFails = rows.filter((r) => own(r) && r.file !== 'core').length, coreFails = rows.filter((r) => own(r) && r.file === 'core').length;

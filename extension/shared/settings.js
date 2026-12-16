@@ -39,6 +39,7 @@
     size: 'medium',
     sound: true,
     roam: true,
+    pageWalk: true,
     effects: true,
     quality: 'auto',
     name: 'Kitty',
@@ -50,7 +51,9 @@
     'engine/math.js', 'kitten/skeleton.js', 'engine/gl.js', 'engine/shaders.js', 'engine/renderer.js',
     'kitten/coats.js', 'kitten/mesh-data.js', 'kitten/model.js', 'kitten/ik.js', 'kitten/gait.js',
     'kitten/animator.js', 'kitten/kinds-rest.js', 'kitten/kinds-self.js', 'kitten/kinds-pet.js', 'kitten/kinds-carry.js',
-    'kitten/kinds-play.js', 'kitten/sound.js', 'app/overlay.js', 'app/effects.js', 'app/interaction.js',
+    'kitten/kinds-play.js',
+    'kitten/kinds-tricks-paws.js', 'kitten/kinds-tricks-up.js', 'kitten/kinds-tricks-body.js', 'kitten/kinds-tricks-face.js',
+    'kitten/sound.js', 'app/overlay.js', 'app/effects.js', 'app/interaction.js',
     'app/brain.js', 'app/main.js',
   ]);
 
@@ -121,6 +124,7 @@
       size: typeof src.size === 'string' && hasOwn(SIZES, src.size) ? src.size : d.size,
       sound: bool(src.sound, d.sound),
       roam: bool(src.roam, d.roam),
+      pageWalk: bool(src.pageWalk, d.pageWalk),
       effects: bool(src.effects, d.effects),
       quality: QUALITIES.includes(src.quality) ? src.quality : d.quality,
       name: cleanName(src.name),

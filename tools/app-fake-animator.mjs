@@ -2,7 +2,8 @@
 // for App unit tests. Nothing here is rendered: it only moves a root (x, y), keeps a state label and resolves request
 // promises on the simulated clock, so the brain / interaction logic can be tested without the real animator or packs.
 //
-//   const anim = createFakeAnimator({ supports: [...] | 'all' | 'm2' | 'legacy', hoverDur: 2.5, lateInterrupt: false,
+//   const anim = createFakeAnimator({ supports: [...] | 'all' | 'm2' | 'legacy', hoverDur: 2.5 (new tricks kinds: HOVER_DUR
+//                                     unless hoverDur is given), lateInterrupt: false,
 //                                     dur: { yawn, stretchWake, groomSit, shift, lookAbout, loaf, stir, approach, full,
 //                                            drowsy, lie, land, landSit }, seed })
 //   anim.update(dt); anim.requests (log of [kind, opts, t]); anim.look (last look target)
@@ -18,25 +19,47 @@
 // within 0.8 s —, flight huntFlight s airborne to the sampled x, land + look huntAfter s, hunt walks home at 12.5 cm/s),
 // crouch (holds), enter { fromX, toX } (25 cm/s, the last 10 cm at 12.5), exit { toX, deadline } (28 cm/s; 'offscreen'
 // event once the ±8 cm extents pass the 0..opts.vwCm viewport; resolves then or at the deadline); debug.hunt.
-// supports: 'all' (M2+M3+M4) | 'm3' (M2+M3) | 'm2' | 'legacy' | [...]
+// supports: 'all' (M2+M3+M4+ROAM) | 'm3' (M2+M3) | 'm2' | 'legacy' | [...]
+// ROAM (ROAM-DESIGN §3.3): roamPage { mode: 'roam' | 'home' | 'stop', box, x, seed, speed } — planar root (x, z):
+// roam = straight legs at `speed` (12) to random points in the box (outside the box it first walks in), never resolves;
+// home = straight to (x, z 0) (trot 20 cm/s while > 40 cm away, else 13), 'roam' { phase: 'home' } at the start,
+// { phase: 'final' } at the start of the last 14 cm, sit 0.4 s, z = 0 exactly, 'arrive', 'done'; stop = 'stand' after 0.3 s, 'done'. Re-requesting keeps x/z/yaw.
+// rebaseCarry(dy, dz) (carried or airborne only), setRoamBox(box), setReducedMotion(b) (roamPage unsupported while
+// reduced; opts.reduced too), debug.roam { mode, phase, goal, box, legs }. Carry / drop / other kinds keep R.z.
+// [hover2] (POLISH-DESIGN §B3-B6) stubs that count their calls in anim.calls { hoverWrap, eyeWorld, lifeCue, setHoverFace }:
+// hoverWrap() → true when the running task is in opts.wrapFast (a kind list, or 'all' for every hover kind); it then
+// resolves 'done' opts.wrapDur (0.6) s later (or at its own end, if sooner). opts.wrapIgnore: same list, but the kind
+// says true and ignores it (runs to its end). eyeWorld → [x, anim.eyeY (8.6), z + 3]; lifeCue(name, side) → logs
+// [name, side, t] in anim.cues; setHoverFace(on) → anim.faceLog [on, t], get hoverFaceOn. opts.noHover2: none of them.
+// A core hover kind requested with { quick: 1 } (the page hello's face-and-sit) lasts dur.quickFace (1.3 s).
+// opts.quickSettle { at, yaw }: that face-and-sit sits (posture 'sit') at 'at' s with yaw 'yaw' rad left (R.yaw 0.6 before).
 
 export const HOVER_KINDS = ['dance', 'pawLifts', 'headTilt', 'bat', 'groom', 'stretch', 'knead', 'slowBlink',
-  'pounceInPlace', 'wiggle', 'roll'];
+  'pounceInPlace', 'wiggle', 'roll',
+  // [HOVER] the 4 tricks packs (HOVER-DESIGN §2; roll above is tricksBody's): durations = the packs.json mid-range
+  'wave', 'screenTap', 'headRub', 'sitPretty', 'standUp', 'boxing', 'jumpCatch', 'pronk', 'chaseTail', 'circleSit',
+  'loafPurr', 'peekaboo', 'scratchEar', 'sniffUp', 'sneeze'];
+export const OLD_HOVER_KINDS = HOVER_KINDS.slice(0, 11);
+export const NEW_HOVER_KINDS = HOVER_KINDS.slice(10);   // incl. roll
+// per-kind fake durations for the new kinds (s); the 2.1.1 kinds keep opts.hoverDur (2.5)
+export const HOVER_DUR = { wave: 3.0, screenTap: 3.0, headRub: 3.1, sitPretty: 3.3, standUp: 2.8, boxing: 3.2, jumpCatch: 2.6,
+  pronk: 2.8, chaseTail: 5.2, circleSit: 3.85, roll: 6.1, loafPurr: 3.9, peekaboo: 2.6, scratchEar: 3.3, sniffUp: 2.6, sneeze: 2.7 };
 const LEGACY = ['stretch', 'groom', 'knead', 'slowBlink', 'bat', 'walkTo', 'sit'];
 export const M2_KINDS = [...HOVER_KINDS, 'wander', 'walkPath', 'perk', 'sniff', 'lookAround', 'lookAbout', 'walkTo', 'sit', 'stand'];
 export const M3_KINDS = ['loaf', 'sleep', 'wake', 'yawn', 'stretchWake', 'groomSit', 'roamTo', 'shift', 'pickup', 'drop', 'meow'];
 export const M4_KINDS = ['hunt', 'pounce', 'crouch', 'enter', 'exit'];
+export const ROAM_KINDS = ['roamPage'];
 const ENDS_SIT = { stretchWake: 1, groomSit: 1, shift: 1, lookAbout: 1, sit: 1, meow: 1 };
 
 export function createFakeAnimator(opts = {}) {
   const sup = opts.supports === 'legacy' ? null
-    : new Set(opts.supports === 'all' || !opts.supports ? [...M2_KINDS, ...M3_KINDS, ...M4_KINDS]
+    : new Set(opts.supports === 'all' || !opts.supports ? [...M2_KINDS, ...M3_KINDS, ...M4_KINDS, ...ROAM_KINDS]
       : opts.supports === 'm3' ? [...M2_KINDS, ...M3_KINDS]
       : opts.supports === 'm2' ? M2_KINDS : opts.supports);
   const hoverDur = opts.hoverDur || 2.5;
   const D = Object.assign({ yawn: 2.4, stretchWake: 5.5, groomSit: 4, shift: 1.1, lookAbout: 3, loaf: 1.75, stir: 1.5,
     approach: 5, full: 8, drowsy: null, lie: null, land: 0.35, landSit: 0.6, settle: 1.75,
-    huntLead: 2.5, huntFlight: 0.4, huntAfter: 1.2, enterSpeed: 25, exitSpeed: 28 }, opts.dur || {});
+    huntLead: 2.5, huntFlight: 0.4, huntAfter: 1.2, enterSpeed: 25, exitSpeed: 28, quickFace: 1.3 }, opts.dur || {});
   let seed = (opts.seed >>> 0) || 12345;
   const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
   const R = { x: 0, y: 0, z: 0, yaw: 0, minX: -1e6, maxX: 1e6, home: null, carried: false, air: false, vy: 0, vx: 0 };
@@ -59,6 +82,8 @@ export function createFakeAnimator(opts = {}) {
   const cur = [0];
   const sleepDbg = { phase: null, t: 0, dream: false, drowsyDur: 0, lieDur: 0 };
   const huntDbg = { phase: null, target: null, sampled: null, aborted: 0, getTargetCalls: 0 };
+  const roamDbg = { mode: null, phase: null, goal: [0, 0], box: null, legs: 0, homeAt: null };
+  let animReduced = !!opts.reduced;
   const emit = (name, e) => { events.push([name, e, t]); const l = listeners[name]; if (l) for (const cb of l.slice()) cb(e); };
   const setState = (s) => { if (s !== state) { const from = state; state = s; emit('state', { from, to: s }); } };
 
@@ -79,7 +104,7 @@ export function createFakeAnimator(opts = {}) {
     get air() { return R.air; },
     skeleton: null,
     debug: {
-      wander: { active: false, homeT: null }, sleep: sleepDbg, hunt: huntDbg, cur, P: { bend: 0 },
+      wander: { active: false, homeT: null }, sleep: sleepDbg, hunt: huntDbg, roam: roamDbg, cur, P: { bend: 0 },
       get requests() { return requests.map((r) => ({ t: r[2], kind: r[0], opts: r[1] })); },
       R,
     },
@@ -105,9 +130,15 @@ export function createFakeAnimator(opts = {}) {
       }
       return {};
     },
+    setRoamBox(b) { roamDbg.box = b ? { x0: b.x0, x1: b.x1, z0: b.z0, z1: b.z1 } : null; if (task && task.kind === 'roamPage' && b) task.o.box = roamDbg.box; },
+    rebaseCarry(dy, dz) {
+      if (!(R.carried || R.air) || !Number.isFinite(dy) || !Number.isFinite(dz)) return false;
+      R.y -= dy; R.z += dz; return true;
+    },
+    setReducedMotion(b) { animReduced = !!b; },
     setBounds(a, b) { R.minX = Math.min(a, b); R.maxX = Math.max(a, b); R.x = Math.min(R.maxX, Math.max(R.minX, R.x)); },
     setHome(x) { R.home = x; if (task && task.kind === 'wander') task.o.homeX = x; },
-    setPosition(x, y) { R.x = x; R.y = y || 0; R.carried = false; R.air = false; },
+    setPosition(x, y, z) { R.x = x; R.y = y || 0; if (Number.isFinite(z)) R.z = z; R.carried = false; R.air = false; },
     setLookTarget(p) { api.look = p ? [p[0], p[1], p[2]] : null; api.lookSets++; },
     setPetting(level, hand) {
       const l = Math.max(0, Math.min(1, +level || 0));
@@ -139,7 +170,7 @@ export function createFakeAnimator(opts = {}) {
         else old.resolve('interrupted');
       }
       if (queued) { queued.resolve('interrupted'); queued = null; }
-      if (sup && !sup.has(kind)) return Promise.resolve('interrupted');
+      if (sup && !api.supports(kind)) return Promise.resolve('interrupted');
       if (!sup && !LEGACY.includes(kind)) return Promise.resolve('interrupted');
       if (kind === 'drop' && !R.carried) return Promise.resolve('interrupted');
       let resolve;
@@ -150,8 +181,28 @@ export function createFakeAnimator(opts = {}) {
       return p;
     },
   };
-  if (sup) api.supports = (k) => sup.has(k);
-  api.supportSet = sup;   // tests may add/remove kinds mid-session (M2 P5)
+  if (sup) api.supports = (k) => (k === 'roamPage' && animReduced ? false : sup.has(k));
+  api.supportSet = sup;
+  // [hover2] the polish-round animator API (stubs; see the header)
+  api.calls = { hoverWrap: 0, eyeWorld: 0, lifeCue: 0, setHoverFace: 0 };
+  api.cues = []; api.faceLog = []; api.eyeY = 8.6;
+  let faceOn = false;
+  const eyeOut = [0, 0, 0];
+  const inList = (l, k) => l === 'all' ? HOVER_KINDS.includes(k) : Array.isArray(l) && l.includes(k);
+  if (!opts.noHover2) {
+    api.hoverWrap = () => {
+      api.calls.hoverWrap++;
+      if (!task) return false;
+      if (inList(opts.wrapIgnore, task.kind)) return true;
+      if (!inList(opts.wrapFast, task.kind)) return false;
+      task.wrapAt = Math.min(task.wrapAt ?? Infinity, task.t + (opts.wrapDur ?? 0.6));
+      return true;
+    };
+    Object.defineProperty(api, 'eyeWorld', { get() { api.calls.eyeWorld++; eyeOut[0] = R.x; eyeOut[1] = api.eyeY; eyeOut[2] = R.z + 3; return eyeOut; } });
+    api.lifeCue = (name, side) => { api.calls.lifeCue++; if (state === 'sleep' || R.carried) return false; api.cues.push([name, side, t]); return true; };
+    api.setHoverFace = (on) => { api.calls.setHoverFace++; faceOn = !!on; api.faceLog.push([faceOn, t]); };
+    Object.defineProperty(api, 'hoverFaceOn', { get() { return faceOn; } });
+  }   // tests may add/remove kinds mid-session (M2 P5)
 
   function begin(tk) {
     task = tk;
@@ -195,7 +246,21 @@ export function createFakeAnimator(opts = {}) {
       R.x = num(o.fromX, R.x); tk.to = num(o.toX, R.x); tk.side = Math.sign(tk.to - R.x) || 1; setState('enter'); posture = 'stand'; return;
     }
     if (kind === 'exit') { tk.to = num(o.toX, R.x); tk.deadline = num(o.deadline, 2.45); tk.off = false; setState('exit'); posture = 'stand'; return; }
+    if (HOVER_KINDS.includes(kind) || kind === 'sit') R.yaw = 0;   // [HOVER] hover kinds / the sit face the viewer (core preSit)
+    // [hover2] opts.quickSettle { at, yaw }: a quick face-and-sit turns from 0.6 rad and sits at 'at' s still 'yaw' rad off
+    // the viewer (the real one sits before its slow blink ends; the brain starts the greeting once |yaw| < LOOP.faceGo)
+    if (opts.quickSettle && kind === 'slowBlink' && o.quick === 1) {
+      R.yaw = 0.6; posture = 'stand';
+      late.push({ at: t + opts.quickSettle.at, fn: () => { if (task === tk) { posture = 'sit'; R.yaw = opts.quickSettle.yaw; } } });
+    }
     if (kind === 'loaf') { posture = 'loaf'; setState('loaf'); return; }
+    if (kind === 'roamPage') {
+      tk.mode = o.mode === 'home' || o.mode === 'stop' ? o.mode : 'roam'; tk.phase = 0; tk.pt = 0; tk.legT = 0;
+      roamDbg.mode = tk.mode; roamDbg.phase = tk.mode === 'roam' ? 'walk' : tk.mode; roamDbg.homeAt = null;
+      if (o.box) roamDbg.box = { x0: o.box.x0, x1: o.box.x1, z0: o.box.z0, z1: o.box.z1 };
+      if (tk.mode === 'roam') pickGoal(tk);
+      setState(tk.mode === 'stop' ? 'walk' : 'walk'); posture = 'stand'; return;
+    }
     if (kind === 'roamTo') { setState('walk'); return; }
     if (kind === 'yawn') { tk.back = state === 'loaf' || posture === 'loaf' ? 'loaf' : 'sit'; setState('yawn'); return; }
     if (kind === 'stretchWake') { setState('stretch'); return; }
@@ -205,6 +270,11 @@ export function createFakeAnimator(opts = {}) {
     if (kind === 'wander') { api.debug.wander.active = true; api.debug.wander.homeT = null; }
   }
 
+  function pickGoal(tk) {
+    const b = roamDbg.box || { x0: R.x - 20, x1: R.x + 20, z0: -60, z1: -20 };
+    roamDbg.goal[0] = b.x0 + (b.x1 - b.x0) * rnd(); roamDbg.goal[1] = b.z0 + (b.z1 - b.z0) * rnd(); roamDbg.legs++;
+    tk.legT = 0;
+  }
   function num(v, d) { return typeof v === 'number' && Number.isFinite(v) ? v : d; }
 
   function finish(r, endState) {
@@ -219,6 +289,7 @@ export function createFakeAnimator(opts = {}) {
   function step(tk, dt) {
     tk.t += dt;
     const k = tk.kind, o = tk.o;
+    if (tk.wrapAt !== undefined && tk.t >= tk.wrapAt) { finish('done', 'sit'); return; }   // [hover2] wrapped up
     if (k === 'wander') {
       const h = o.homeX;
       const far = Math.min(R.maxX, h + 30) - h >= 20 ? Math.min(R.maxX, h + 30) : Math.max(R.minX, h - 30);
@@ -263,6 +334,29 @@ export function createFakeAnimator(opts = {}) {
         else R.x += Math.sign(d) * v;
       } else if (tk.phase === 4) {
         if (tk.pt >= 0.8) { huntDbg.phase = null; finish('done', 'sit'); }   // abort settle ≤ 1.0 s, in place
+      }
+    } else if (k === 'roamPage') {
+      const sp = num(o.speed, 12);
+      if (tk.mode === 'stop') {
+        if (tk.t >= 0.3) finish('done', 'stand');
+      } else if (tk.mode === 'roam') {
+        const gx = roamDbg.goal[0], gz = roamDbg.goal[1], dx = gx - R.x, dz = gz - R.z, d = Math.hypot(dx, dz), v = sp * dt;
+        tk.legT += dt;
+        if (d <= v || tk.legT > 20) { if (d <= v) { R.x = gx; R.z = gz; } pickGoal(tk); }
+        else { R.x += dx / d * v; R.z += dz / d * v; R.yaw = Math.atan2(dx, dz); }
+        if (state !== 'walk') setState('walk');
+      } else {   // home
+        const hx = num(o.x, R.home != null ? R.home : R.x);
+        if (tk.phase === 0) {
+          const dx = hx - R.x, dz = 0 - R.z, d = Math.hypot(dx, dz), v = (d > 40 ? 20 : 13) * dt;
+          if (tk.pt === 0 && tk.t <= dt + 1e-9) emit('roam', { phase: 'home', t });   // (start of the home mode, as the real one)
+          if (roamDbg.homeAt === null && d <= 14) { roamDbg.homeAt = t; roamDbg.phase = 'final'; emit('roam', { phase: 'final', t }); }
+          if (d <= v) { R.x = hx; R.z = 0; R.yaw = 0; tk.phase = 1; tk.pt = 0; setState('sit'); posture = 'sit'; }
+          else { R.x += dx / d * v; R.z += dz / d * v; R.yaw = Math.atan2(dx, dz); setState(d > 40 ? 'trot' : 'walk'); }
+        } else {
+          tk.pt += dt;
+          if (tk.pt >= 0.4) { roamDbg.phase = 'arrive'; emit('roam', { phase: 'arrive', t }); finish('done', 'sit'); }
+        }
       }
     } else if (k === 'crouch') {
       // holds
@@ -319,7 +413,7 @@ export function createFakeAnimator(opts = {}) {
       if (tk.t >= D.yawn) finish('done', tk.back);
     } else if (D[k] != null && ENDS_SIT[k]) {
       if (tk.t >= (o.dur || D[k])) finish('done', 'sit');
-    } else if (tk.t >= (o.dur || hoverDur)) {
+    } else if (tk.t >= (o.dur || (o.quick === 1 && D.quickFace) || (opts.hoverDur ? hoverDur : HOVER_DUR[k] || hoverDur))) {   // [hover2] quick face-and-sit
       finish('done');
     }
   }

@@ -19,6 +19,7 @@
     coatName: $('coat-name'),
     sound: $('sound'),
     roam: $('roam'),
+    pageWalk: $('pagewalk'),
     effects: $('effects'),
     hide: $('hide'),
     hideRow: $('hide-row'),
@@ -82,6 +83,7 @@
     setRadio('quality', s.quality);
     el.sound.checked = s.sound;
     el.roam.checked = s.roam;
+    el.pageWalk.checked = s.pageWalk;
     el.effects.checked = s.effects;
     el.hide.checked = hiddenHere;
     if (document.activeElement !== el.name) el.name.value = s.name;
@@ -122,6 +124,7 @@
     el.enabled.addEventListener('change', () => save({ enabled: el.enabled.checked }));
     el.sound.addEventListener('change', () => save({ sound: el.sound.checked }));
     el.roam.addEventListener('change', () => save({ roam: el.roam.checked }));
+    el.pageWalk.addEventListener('change', () => save({ pageWalk: el.pageWalk.checked }));
     el.effects.addEventListener('change', () => save({ effects: el.effects.checked }));
 
     el.coats.addEventListener('change', (e) => {

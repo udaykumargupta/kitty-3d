@@ -1,8 +1,10 @@
-Meet Kitty 3D, a tiny, realistic 3D kitten that lives along the bottom of your web pages. It's like a desktop pet, but in your browser: a cute virtual companion that keeps you company while you read, study or work.
+Meet Kitty 3D, a tiny, realistic 3D kitten that wanders around your web pages and makes its home at the bottom of the window. It's like a desktop pet, but in your browser: a cute virtual companion that keeps you company while you read, study or work.
 
 What it does
+• Explores: it walks all over the page in every direction on gentle, curvy paths. Click it and it trots back home. Drag it anywhere: drop it near the bottom and it settles there, drop it anywhere else and it explores from that spot.
 • Petting: stroke its head with your mouse and it leans in, squints and purrs.
-• Click it: it mews and trots off for a little walk, then comes back home.
+• Tricks: rest your cursor on it and it shows off, one trick after another, for as long as you stay. It has over 20: it waves, boxes, jumps, rolls over, plays peekaboo, chases its tail, sneezes and more.
+• Click it at home: it mews and trots off for a little walk, then comes back.
 • Carry it: drag to pick it up, and it lands on its front paws.
 • Naps: leave it alone and it curls up and sleeps. Come back and it wakes, stretches and grooms.
 • Play: rest your cursor nearby and it may stalk, wiggle and pounce, or bat at the pointer.
@@ -12,7 +14,7 @@ What it does
 Simple settings
 • Turn it on or off from the toolbar icon or with Alt+Shift+K
 • Rename your kitten (it starts as "Kitty") and pick small, medium or large
-• Separate switches for sound, strolling and cute effects
+• Separate switches for exploring, sound, strolling and cute effects
 • Hide it on any website
 • Quality: Auto, High or Low
 

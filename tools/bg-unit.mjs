@@ -67,20 +67,25 @@ function loadBackground(chrome) {
 let fails = 0;
 function ok(cond, msg) { if (!cond) fails++; console.log(`${cond ? 'ok  ' : 'FAIL'} ${msg}`); }
 
-async function scenario(stored, reason) {
+async function scenario(stored, reason, field = 'name') {
   const chrome = fakeChrome();
   if (stored !== undefined) chrome.__data.set('settings', stored);
   loadBackground(chrome);
   await sleep(30);
   for (const l of chrome.__events['chrome.runtime.onInstalled'] || []) l({ reason });
   await sleep(120);
-  return (chrome.__data.get('settings') || {}).name;
+  return (chrome.__data.get('settings') || {})[field];
 }
 
 ok(await scenario(undefined, 'install') === 'Kitty', 'fresh install: the pet is called "Kitty" by default');
 ok(await scenario({ enabled: true, name: 'Mochi' }, 'update') === 'Kitty', 'update: the old default name "Mochi" becomes "Kitty"');
 ok(await scenario({ enabled: true, name: 'Bean' }, 'update') === 'Bean', 'update: a name the user chose ("Bean") is kept');
 ok(await scenario({ enabled: true, name: 'Mochi' }, 'chrome_update') === 'Mochi', 'browser update (not an extension update): nothing is renamed');
+
+// "Walk all over the page" (ROAM-DESIGN 3.1): the stored settings get pageWalk on install/update; a stored choice is kept
+ok(await scenario(undefined, 'install', 'pageWalk') === true, 'fresh install: pageWalk written as true');
+ok(await scenario({ enabled: true, roam: false }, 'update', 'pageWalk') === true, 'update from a version without pageWalk: written as true');
+ok(await scenario({ enabled: true, pageWalk: false }, 'update', 'pageWalk') === false, 'update: a stored pageWalk:false is kept');
 
 console.log(fails ? `${fails} FAILED` : 'ALL OK');
 process.exit(fails ? 1 : 0);

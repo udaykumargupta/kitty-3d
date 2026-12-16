@@ -9,7 +9,7 @@ import path from 'node:path';
 
 const ARGS = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith('--')).map((a) => { const [k, v] = a.slice(2).split('='); return [k, v === undefined ? true : v]; }));
 const ROOT = path.resolve(ARGS.tree || path.join(path.dirname(new URL(import.meta.url).pathname), '..'));
-const FILES = ['engine/math.js', 'kitten/skeleton.js', 'kitten/ik.js', 'kitten/gait.js', 'kitten/animator.js', 'kitten/kinds-rest.js', 'kitten/kinds-self.js', 'kitten/kinds-pet.js', 'kitten/kinds-carry.js', 'kitten/kinds-play.js'];
+const FILES = ['engine/math.js', 'kitten/skeleton.js', 'kitten/ik.js', 'kitten/gait.js', 'kitten/animator.js', 'kitten/kinds-rest.js', 'kitten/kinds-self.js', 'kitten/kinds-pet.js', 'kitten/kinds-carry.js', 'kitten/kinds-play.js', 'kitten/kinds-tricks-paws.js', 'kitten/kinds-tricks-up.js', 'kitten/kinds-tricks-body.js', 'kitten/kinds-tricks-face.js'];
 function load(withCarry = true) {
   const ctx = { console, performance, Promise, setTimeout, queueMicrotask };
   ctx.globalThis = ctx;

@@ -14,3 +14,9 @@ footer.bar { position: fixed; left: 0; right: 0; bottom: 0; height: 36px; backgr
 .panel pre { margin: 6px 0 0; white-space: pre-wrap; }
 .panel.hidden { display: none; }
 @media (max-width: 700px) { .panel { width: 200px; } }
+/* [roam] box=1 overlay: roam box, bottom drop band, root point + trail (never takes pointer events) */
+svg.roambox { position: fixed; left: 0; top: 0; pointer-events: none; z-index: 5; }
+svg.roambox .box { fill: none; stroke: #3a7bd5; stroke-width: 1.5; stroke-dasharray: 6 4; }
+svg.roambox .band { fill: rgba(230, 120, 60, .08); stroke: rgba(230, 120, 60, .5); stroke-dasharray: 3 3; }
+svg.roambox .trail { fill: none; stroke: rgba(58, 123, 213, .45); stroke-width: 1.5; }
+svg.roambox .dot { fill: #e0603a; }

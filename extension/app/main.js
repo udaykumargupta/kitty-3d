@@ -90,6 +90,44 @@
   }
   function frameGate(asleep, acc, frameMs, idle) { return gateInto({ render: false, acc: 0, dtMs: 0 }, asleep ? SLEEP_GATE : idle ? IDLE_GATE : 0, acc, frameMs); }
   const gateOut = { render: true, acc: 0, dtMs: 0 };   // the tick's scratch (no per-frame allocation)
+
+  // ---------------------------------------------------------------- [ROAM] page roaming math (ROAM-DESIGN §2), pure
+  const PAGE_G1 = 15 / 25;     // origin row (fraction of H) of the roam camera (t = 1); t = 0 = overlay groundY (21/25)
+  const PAGE_MARGIN = 8;       // css px: the canvas stays this far inside the viewport when the root is at the box edge
+  const PAGE_BOX_MIN = [40, 25];   // cm: smaller roam field → page roaming off
+  const PAGE_LEAD = 1.5;       // cm: the 2D eye follows a point this far ahead of the root (heading)
+  const PAGE_LEASH = 6;        // cm: hard leash of the 2D eye
+  const PAGE_TELE = 3;         // cm: after a resize a root this far outside the box is put back inside (one jump)
+  const PAGE_BLEND = { walk: 0.8, home: 1.6, lift: 0.5, drop: 0.8 };   // [fix] home: slower back-blend (paw drift ∝ Δu per stance)   // s: camera blend durations
+  const PAGE_RELOC_FADE = 0.3; // s: reduced motion mid-roam: fade out, sit at home, fade in
+  const PAGE_CAP_Y = 48;       // css px: vertical lens-shift cap
+  const PAGE_BLEND_DRIFT = 2.5;  // [polish] px/s: planted-paw drift speed the walking blend allows (rate adapts to the paws' depth spread)
+  const PAGE_BLEND_MAX = 3;     // [polish] s: the walking blend's longest duration
+  const PAGE_PC_MAX = 3;       // px: |c|, |cy| clamp while roaming (walking away on a diagonal both sit at 2 px; design fallback 3)
+  const smooth01 = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+  /** origin row (css px from the canvas top) at camera blend u: exactly groundY at u = 0 */
+  function pageGround(groundY, H, u) { return u > 0 ? groundY + (PAGE_G1 * H - groundY) * u : groundY; }
+  /** The roam box (§2.3) in stage cm + the drop band (css px). o = { vw, vh, H, pxX, pxPerCm, ky, bCm, ek } */
+  function pageBox(o) {
+    const yHome = o.vh - 1 * o.pxPerCm, g1 = PAGE_G1 * o.H;
+    const x0 = o.ek + 1 - o.bCm, x1 = o.vw / o.pxX - o.ek - 1 - o.bCm;
+    const ky = o.ky;
+    const z0 = (g1 + PAGE_MARGIN - yHome) / ky, z1 = (o.vh - (o.H - g1) - PAGE_MARGIN - yHome) / ky;
+    const bandTop = o.vh - Math.max(0.18 * o.vh, 12 * o.pxPerCm);
+    const ok = Number.isFinite(ky) && ky > 0 && x1 - x0 >= PAGE_BOX_MIN[0] && z1 - z0 >= PAGE_BOX_MIN[1];
+    return { ok, x0, x1, z0, z1, bandZ: (bandTop - yHome) / ky, ky, bandTop, yHome };
+  }
+  /** canvas top (css px, unsnapped, before any carry rise) of the roaming placement (§2.2) */
+  function pageTop(o) { return o.vh - 1 * o.pxPerCm + o.eyeZ * o.ky + o.cy - pageGround(o.groundY, o.H, o.u); }
+  /** carry lift-off: floor depth → height (§2.4) */
+  function pageLift(z, ky, pxPerCm) { return { dy: z * ky / pxPerCm, dz: -z }; }
+  /** drop: zone of the landing point (lowest hanging point + 1.5 cm) and the rebase for a mid-page drop (§1.4, §2.4) */
+  function pageDrop(o) {
+    const landY = o.floorY - (o.yL - 1.5) * o.pxPerCm;
+    const zone = landY >= o.bandTop ? 'home' : 'page';
+    const dy = o.yL - 1.5;
+    return { zone, landY, dy: zone === 'page' && dy > 0 ? dy : 0, dz: zone === 'page' && dy > 0 ? -dy * o.pxPerCm / o.ky : 0 };
+  }
   let current = null;
   let warned = false;
   const stats = { mounts: 0, unmounts: 0, liveListeners: 0, liveInstances: 0 };
@@ -127,7 +165,10 @@
     const S = MK.Skeleton;
     let settings = normSettings(o.settings);
     const onPositionChange = typeof o.onPositionChange === 'function' ? o.onPositionChange : () => {};
-    const seed = Number.isFinite(o.seed) ? o.seed >>> 0 : ((Date.now() ^ Math.floor(performance.now() * 1000)) >>> 0) || 1;
+    // [polish] tests: MK.testHooks.seed (extension world only, set before the mount, like manualClock) makes the whole
+    // instance deterministic (animator + brain + fx RNG); never set in normal use
+    const hookSeed = MK.testHooks && Number.isFinite(MK.testHooks.seed) ? MK.testHooks.seed : NaN;
+    const seed = Number.isFinite(o.seed) ? o.seed >>> 0 : Number.isFinite(hookSeed) ? (hookSeed >>> 0) || 1 : ((Date.now() ^ Math.floor(performance.now() * 1000)) >>> 0) || 1;
     let homeFrac = o.position && Number.isFinite(o.position.x) ? clamp(o.position.x, 0, 1) : 0.8;
 
     let overlay = null, view = null;
@@ -217,7 +258,7 @@
     let petFed = false;          // main is feeding setPetting (fallback while the brain has no 'brain-pet' feature)
     // [M3] carry state: grip spring offset (css px, scruff − pointer), pointer, last scruff target, canvas rise
     const grip = { on: false, ox: 0, oy: 0, vx: 0, vy: 0, px: 0, py: 0, tx: 0, ty: 0, t: 0, low0: NaN, n: 0 };
-    const rnd = { eye: 0, rise: 0 };   // the stage → render frame shift of the last setPose (hit points back to stage)
+    const rnd = { eye: 0, rise: 0, eyeZ: 0 };   // the stage → render frame shift of the last setPose (hit points back to stage)
     const sc = [0, 0, 0];
     let pendingHome = NaN;       // onHomeChange x (stage cm), applied after brain.update
     let homeWrites = 0;
@@ -228,6 +269,12 @@
     const pcC = [], pcPrev = [NaN, NaN, NaN, NaN], pcWas = [false, false, false, false], pcQ = [0, 0, 0];
     const pcA0 = [0, 0, 0, 0], pcC0 = [0, 0, 0, 0];   // [M2 repair] per planted paw: page x (without c) and c at touchdown
     let pcX = NaN;
+    // [ROAM] page roaming placement: t = camera blend (linear), u = smoothstep(t) given to view.setPageCamera; eyeZ = the
+    // eye's floor depth (cm), cy = the y parallax correction (px), offY = the vertical lens shift; box = pageBox()
+    const pg = { cap: typeof view.setPageCamera === 'function', on: false, ok: false, live: false, t: 0, u: 0, eyeZ: 0, cy: 0,
+      offY: 0, ky: NaN, kx: NaN, ox: 0, box: null, lifted: false, lastZ: NaN, hold: 0, relocT: -1, relocs: 0, lastReloc: null, tele: 0, drops: [],
+      spreadX: 0, fy: 0, ky0: NaN };
+    const pcPrevY = [NaN, NaN, NaN, NaN], pcA0y = [0, 0, 0, 0], pcC0y = [0, 0, 0, 0];
 
     function hit(cx, cy) {
       if (!mounted || !glOk || brain.behaviour === 'exit') return null;
@@ -237,7 +284,7 @@
       if (!r) return null;
       // [M3 §1.3] { part, point } with the point in stage cm (the hit is against what is on screen: the last setPose)
       const p = r.point;
-      return { part: r.part, point: p ? [p[0] + rnd.eye, p[1] + rnd.rise, p[2]] : null, bone: r.bone || null, neckY: neckBaseY() };
+      return { part: r.part, point: p ? [p[0] + rnd.eye, p[1] + rnd.rise, p[2] + rnd.eyeZ] : null, bone: r.bone || null, neckY: neckBaseY() };
     }
     // [M3] for the input: the head point (css px, of what is on screen; cached per setPose) and the neck base y (stage cm)
     const headXY = [NaN, NaN];
@@ -297,12 +344,296 @@
       minX -= bCm; maxX -= bCm; homeX -= bCm; hMin -= bCm; hMax -= bCm;
       // [M3 §1.4] floorCm = usable floor width; pxPerCm / pxX are extra (the brain may convert css px drag velocities)
       // (homeMin/homeMax = the home range a carry landing is clamped into, for the brain)
-      brain.setWorld({ vwCm, homeX, minX, maxX, floorCm: maxX - minX, pxPerCm: M.pxPerCm, pxX: M.pxX, homeMin: hMin, homeMax: hMax });
+      const wo = { vwCm, homeX, minX, maxX, floorCm: maxX - minX, pxPerCm: M.pxPerCm, pxX: M.pxX, homeMin: hMin, homeMax: hMax };
+      // [ROAM] the roam box (§2.3), only while page roaming is possible (else setWorld gets exactly today's fields)
+      pageLayout(bCm);
+      if (pg.on) wo.page = { ok: pg.ok, x0: pg.box.x0, x1: pg.box.x1, z0: pg.box.z0, z1: pg.box.z1, bandZ: pg.box.bandZ, ky: pg.ky };
+      brain.setWorld(wo);
+      if (pg.on && pg.box && typeof anim.setRoamBox === 'function') { try { anim.setRoamBox({ x0: pg.box.x0, x1: pg.box.x1, z0: pg.box.z0, z1: pg.box.z1 }); } catch (_) { /* ignore */ } }
+      if (pg.on && pg.ok) pageReflow();
       const b = brain.behaviour;
       // at rest the kitten is put on its rest spot (brain.restX: a roam moves it; the saved home does not change)
       const rest = Number.isFinite(brain.restX) ? brain.restX : homeX;
       if (snap !== false && !carryLive && (b === 'home' || b === 'enter') && !anim.busy && Math.abs(anim.position.x - rest) > 0.3) anim.setPosition(rest);
       layoutDirty = false;
+    }
+
+    // ---------------------------------------------------------------- [ROAM] page roaming (ROAM-DESIGN §2, §3.5)
+    /** page roaming possible: the switch, no reduced motion, the renderer hook and the animator's roamPage + rebase */
+    function pageOn() {
+      return pg.cap && !!settings.pageWalk && !reduced && typeof anim.rebaseCarry === 'function'
+        && typeof anim.supports === 'function' && !!anim.supports('roamPage');
+    }
+    /** ky = depth scale of the roam camera at the floor contact height (render-free: a temporary setPageCamera(1)) */
+    function pageLayout(bCm) {
+      pg.on = pageOn();
+      if (!pg.on) { pg.ok = false; return; }
+      const t0 = view.pageCamera;
+      view.setPageCamera(0);
+      const a0 = view.project([0, 0.5, -1]), c0 = view.project([0, 0.5, 1]);
+      view.setPageCamera(1);
+      const a = view.project([0, 0.5, -1]), c = view.project([0, 0.5, 1]);
+      const ka = view.project(KX_A), kb = view.project(KX_B);
+      view.setPageCamera(t0);
+      pg.ky0 = (c0[1] - a0[1]) / 2;
+      const ky = (c[1] - a[1]) / 2, kx = (kb[0] - ka[0]) / (KX_B[0] - KX_A[0]);
+      pg.ky = Number.isFinite(ky) && ky > 0.1 * M.pxPerCm ? ky : NaN;
+      // x scale of the roam camera (~0.6 % under pxX): the 2D eye maps with it, anchored so the page x is continuous
+      const kxOld = pg.kx;
+      pg.kx = Number.isFinite(kx) && kx > 0.5 * M.pxPerCm && kx < 2 * M.pxPerCm ? kx : M.pxX;
+      if (pg.live && Number.isFinite(kxOld) && Number.isFinite(pl.eye)) pg.ox += pl.eye * (kxOld - pg.kx);
+      pg.box = pageBox({ vw: M.vw, vh: M.vh, H: M.H, pxX: M.pxX, pxPerCm: M.pxPerCm, ky: pg.ky, bCm, ek: EK });
+      pg.ok = pg.box.ok;
+    }
+    /** put the root at (x, z) at once (resize reflow, relocation); the animator's setPosition(x, y, z) when it takes z */
+    function setRootXZ(x, z) {
+      anim.setPosition(x, 0, z);
+      const R = anim.debug && anim.debug.R;
+      if (Math.abs((anim.position.z || 0) - z) > 1e-9 && R) { R.z = z; anim.setPosition(x, 0, z); }
+      pl.eye = x; pl.lastX = NaN; pg.eyeZ = z; pg.lastZ = NaN; pg.cy = 0; pg.fy = 0; pcX = NaN; pcReset();
+    }
+    /** a viewport change mid-roam: a root far outside the new box jumps inside once (never a slide) */
+    function pageReflow() {
+      if (!pg.live || carryLive || brain.behaviour !== 'page') return;
+      const p = anim.position, B = pg.box, z = p.z || 0;
+      let nx = p.x, nz = z;
+      if (p.x < B.x0 - PAGE_TELE || p.x > B.x1 + PAGE_TELE) nx = clamp(p.x, B.x0 + 1, B.x1 - 1);
+      if (z < B.z0 - PAGE_TELE) nz = B.z0 + 1;   // (below the box = the home corridor: allowed)
+      if (nx !== p.x || nz !== z) { setRootXZ(nx, nz); pg.tele++; }
+    }
+    /** reduced motion mid-roam / long tab absence / a lost home walk: the kitten is put sitting at home (camera home) */
+    function pagePutHome() {
+      setRootXZ(brain.world.homeX, 0);
+      pg.t = 0; pg.u = 0; if (pg.cap) view.setPageCamera(0);
+      pl.c = 0; pg.offY = 0;
+    }
+    function pageRelocate(cause) {
+      pg.relocs++; pg.lastReloc = cause;
+      if (cause === 'reduced' && visible && mounted) { overlay.fade(0, PAGE_RELOC_FADE); pg.relocT = PAGE_RELOC_FADE; }
+      else { pagePutHome(); pg.relocT = -1; }
+    }
+    function pageRelocStep(dt) {
+      if (pg.relocT < 0) return;
+      pg.relocT -= dt;
+      if (pg.relocT <= 0) { pg.relocT = -1; pagePutHome(); overlay.fade(1, PAGE_RELOC_FADE); }
+    }
+    /** camera blend toward the brain's target: 1.0 s walking, 0.5 s after a lift-off (once rebased), 0.8 s mid-page drop */
+    function pageCamStep(dt) {
+      if (!pg.cap) return;
+      const want = brain.camera === 'page' && pg.relocT < 0 ? 1 : 0;
+      if (pg.t === want) return;
+      let dur = want === 0 ? PAGE_BLEND.home : PAGE_BLEND.walk;
+      // [fix] walking home, the back-blend waits (<= 1 s) until the eye has settled onto the home line: at t = 1 the eye's
+      // z travel maps consistently, inside the blend it slid every planted paw by Δz·(ky1 − ky(u)) (the 2-3 px home slip)
+      if (want === 0 && pg.t === 1 && !carryLive && pg.relocT < 0) {
+        if (Math.abs(pg.eyeZ) > 0.2 && pg.hold < 1) { pg.hold += dt; return; }
+      }
+      if (want === 1 || pg.t < 1) pg.hold = 0;
+      if (carryLive) {
+        if (want === 0) { if (anim.state !== 'carried' || !pg.lifted) return; dur = PAGE_BLEND.lift; }
+        else dur = PAGE_BLEND.drop;
+      }
+      let rate = 1 / dur;
+      // [polish] the walking blend (out of home): a planted paw at depth d from the eye drifts by d * dky on the page while
+      // the pitch blends (no placement can cancel it: the paws differ in depth). Blend fast while the planted paws stand
+      // close in depth (the sideways walk-off), slower while they are spread (walking up / down the page): the drift
+      // speed stays <= PAGE_BLEND_DRIFT px/s, the blend never takes longer than PAGE_BLEND_MAX s
+      if (want === 1 && !carryLive && Number.isFinite(pg.ky0) && Number.isFinite(pg.ky)) {
+        const ds = 6 * pg.t * (1 - pg.t), k = Math.abs(pg.ky - pg.ky0) * Math.max(0.5, pl.spread / 2) * Math.max(0.25, ds);
+        if (k > 1e-6) rate = Math.max(1 / PAGE_BLEND_MAX, Math.min(rate, PAGE_BLEND_DRIFT / k));
+      }
+      pg.t = want > pg.t ? Math.min(1, pg.t + dt * rate) : Math.max(0, pg.t - dt * rate);
+      pg.u = smooth01(pg.t);
+      view.setPageCamera(pg.u);
+    }
+    /** the 2D placement runs while the kitten is off the home line, the camera is not home, or the brain roams */
+    function pageLiveNow() {
+      if (!pg.cap) return false;
+      const z = anim.position.z || 0;
+      const live = pg.t > 0 || z !== 0 || pg.eyeZ !== 0 || pg.cy !== 0 || brain.behaviour === 'page' || brain.camera === 'page';
+      if (!Number.isFinite(pg.kx)) pg.kx = M.pxX;
+      if (live && !pg.live) {
+        if (!Number.isFinite(pl.eye)) pl.eye = anim.position.x;
+        pg.ox = pl.eye * (M.pxX - pg.kx);   // eye·kx + ox = eye·pxX
+        // [fix] the 1D path left x-only touchdown anchors (and stale y ones): re-anchor every planted paw, or c / cy
+        // would chase the stale anchors at PC_RATE while the paws stand still (the 'out' departure slip, 2-3 px)
+        pcReset(); pcX = NaN;
+      }
+      if (!live && pg.live) {
+        // back to the 1D placement: the small x-scale leftover goes into c (no jump; c leaks as today)
+        const m = pl.eye * pg.kx + pg.ox - pl.eye * M.pxX;
+        if (Number.isFinite(m)) pl.c = clamp(pl.c + m, -PC_MAX, PC_MAX);
+        pg.offY = 0; pg.ox = 0; pcReset(); pcX = NaN;
+      }
+      return live;
+    }
+    /** carry lift-off: floor depth → height once (the canvas top is unchanged by construction). → false while the
+     *  scruff target must wait: the first carried update places the scruff over the local floor, the rebase follows on
+     *  the next frame, and only then the pointer drives the scruff (in the home floor frame, as today). */
+    function pageLiftStep() {
+      if (anim.state !== 'carried') { pg.lifted = false; pg.liftSeen = false; return true; }
+      if (pg.lifted) return true;
+      const z = anim.position.z || 0;
+      if (z === 0 || !(pg.ky > 0) || typeof anim.rebaseCarry !== 'function') { pg.lifted = true; return true; }
+      if (!pg.liftSeen) { pg.liftSeen = true; return false; }
+      pg.lifted = true;
+      const r = pageLift(z, pg.ky, M.pxPerCm);
+      let ok = false;
+      try { ok = anim.rebaseCarry(r.dy, r.dz) === true; } catch (_) { ok = false; }
+      if (ok) pg.eyeZ += r.dz;
+      return true;
+    }
+    /** drag-end: annotate the landing zone; a mid-page drop rebases the floor 1.5 cm under the lowest hanging point */
+    function pageDropZone(e) {
+      if (!pg.on || !pg.ok || anim.state !== 'carried' || typeof anim.extents !== 'function') { if (pg.on) e.zone = 'home'; return; }
+      anim.extents(ext);
+      const floorY = pg.box.yHome + pg.eyeZ * pg.ky + pg.cy;
+      const r = pageDrop({ floorY, yL: (anim.position.y || 0) + ext.minY, pxPerCm: M.pxPerCm, bandTop: pg.box.bandTop, ky: pg.ky });
+      e.zone = r.zone;
+      let ok = false;
+      if (r.dy > 0) { try { ok = anim.rebaseCarry(r.dy, r.dz) === true; } catch (_) { ok = false; } if (ok) pg.eyeZ += r.dz; }
+      if (pg.drops.length >= 20) pg.drops.shift();
+      pg.drops.push({ zone: r.zone, landY: Math.round(r.landY * 10) / 10, bandTop: pg.box.bandTop, rebased: ok, t: simT });
+    }
+    /** the 2D lazy eye (§2.2): reference = root + 1.5 cm ahead; dead band circle 3 cm (6 with spread paws); catch-up
+     *  <= root speed + 2.5 cm/s; leash 6 cm. On the home line facing home the lead and band drop (eyeZ → 0). */
+    function followEye2(dt) {
+      const p = anim.position, x = p.x, z = p.z || 0, yaw = anim.facing || 0;
+      const home = brain.camera !== 'page' && Math.abs(z) < 0.5;
+      const lead = home ? 0 : PAGE_LEAD;
+      const qx = x + lead * Math.sin(yaw), qz = z + lead * Math.cos(yaw);
+      if (!Number.isFinite(pl.eye)) pl.eye = qx;
+      let dx = qx - pl.eye, dz = qz - pg.eyeZ;
+      if (dt > 0) {
+        const v = Number.isFinite(pl.lastX) && Number.isFinite(pg.lastZ) ? Math.hypot(x - pl.lastX, z - pg.lastZ) / dt : 0;
+        pl.lastX = x; pg.lastZ = z;
+        const band = home ? 0 : EYE_BAND;   // (no wide band in 2D: walking along z the planted paws are always spread in depth)
+        const d = Math.hypot(dx, dz), ex = d - band;
+        if (ex > 0 && d > 1e-9) { const k = Math.min(ex, (Math.min(v, 30) + EYE_CATCH) * dt) / d; pl.eye += dx * k; pg.eyeZ += dz * k; }
+        dx = qx - pl.eye; dz = qz - pg.eyeZ;
+      }
+      const d = Math.hypot(dx, dz);
+      if (d > PAGE_LEASH) { const k = (d - PAGE_LEASH) / d; pl.eye += dx * k; pg.eyeZ += dz * k; }
+    }
+    /** [polish] depth scale (css px per cm of floor depth) of the camera as it is now (pg.ky's twin at the blend u);
+     *  allocation-free central difference of view.project's y at the floor contact height */
+    function depthScale() {
+      const m = view.viewProj, h = view.css.h;
+      if (!m || !(h > 0)) return pg.ky;
+      const y = 0.5, ya = m[5] * y - m[9] + m[13], wa = m[7] * y - m[11] + m[15], yb = m[5] * y + m[9] + m[13], wb = m[7] * y + m[11] + m[15];
+      const k = ((ya / (wa || 1e-6)) - (yb / (wb || 1e-6))) * h / 4;
+      return Number.isFinite(k) ? k : pg.ky;
+    }
+    /** [ROAM] the 2D twin of correct(): c (x) and cy (y) keep every planted paw's page drift minimax-small */
+    function correctPage(dt) {
+      const p = anim.position, x = p.x, z = p.z || 0;
+      if (carryLive) {
+        if (!Number.isFinite(pl.eye)) pl.eye = x;
+        if (dt > 0) { const k = 1 - Math.exp(-dt / 0.15); pl.eye += (x - pl.eye) * k; pg.eyeZ += (z - pg.eyeZ) * k; }
+        pl.lastX = x; pg.lastZ = z; pcX = x; pl.swing = true;
+        const lk = PC_LEAK * dt;
+        pl.c = pl.c > lk ? pl.c - lk : pl.c < -lk ? pl.c + lk : 0;
+        pg.cy = pg.cy > lk ? pg.cy - lk : pg.cy < -lk ? pg.cy + lk : 0;
+        return;
+      }
+      const ez0 = pg.eyeZ;
+      followEye2(dt);
+      // [polish] feed-forward: the canvas follows the eye's depth travel at the roam camera's depth scale (eyeZ * ky), but a
+      // planted paw's in-canvas offset (z - eyeZ) moves at the CURRENT camera's scale: inside a blend (u < 1) every cm the
+      // eye travels drifts all planted paws by dEz * (ky - ky(u)) on the page. cy cancels that at once (the feedback below
+      // only catches it once it leaves the tolerance band, PC_RATE-limited: the 'out' departure slip, ~1.5 px)
+      const dEz = pg.eyeZ - ez0;
+      if (dEz !== 0 && pg.u < 1 && Number.isFinite(pg.ky)) { const f = dEz * (depthScale() - pg.ky); pg.cy += f; pg.fy += f; }
+      let swing = true, any = false;
+      if (typeof anim.contacts !== 'function' || !(Math.abs(x - pcX) < 2)) { pcX = x; pcReset(); }
+      else {
+        swing = false;
+        pcX = x;
+        anim.contacts(pcC);
+        const gp = pageGround(M.groundY, M.H, pg.u);
+        let eMin = Infinity, eMax = -Infinity, fMin = Infinity, fMax = -Infinity, jump = false;
+        for (let k = 0; k < 4 && k < pcC.length; k++) {
+          const c = pcC[k];
+          pcQ[0] = c.x - pl.eye; pcQ[1] = c.y; pcQ[2] = c.z - pg.eyeZ;
+          const q = view.project(pcQ);
+          const px = pl.eye * pg.kx + q[0] - pl.off, py = pg.eyeZ * pg.ky + q[1] - pg.offY - gp;
+          if (c.planted && pcWas[k] && Number.isFinite(pcPrev[k])) {
+            if (Math.abs(px - pcPrev[k]) > PC_JUMP || Math.abs(py - pcPrevY[k]) > PC_JUMP) jump = true;
+            const e = px - pcA0[k] - pcC0[k]; if (e < eMin) eMin = e; if (e > eMax) eMax = e;
+            const f = py - pcA0y[k] - pcC0y[k]; if (f < fMin) fMin = f; if (f > fMax) fMax = f;
+            any = true;
+          } else if (c.planted) { pcA0[k] = px; pcC0[k] = NaN; pcA0y[k] = py; pcC0y[k] = NaN; }
+          pcPrev[k] = px; pcPrevY[k] = py; pcWas[k] = !!c.planted;
+          if (!c.planted) swing = true;
+        }
+        { let zl = Infinity, zh = -Infinity; for (let k = 0; k < 4 && k < pcC.length; k++) if (pcC[k].planted) { zl = Math.min(zl, pcC[k].z); zh = Math.max(zh, pcC[k].z); } pl.spread = zh > zl ? zh - zl : 0; }
+        if (jump) { for (let k = 0; k < 4 && k < pcC.length; k++) if (pcWas[k]) { pcA0[k] = pcPrev[k]; pcC0[k] = pl.c; pcA0y[k] = pcPrevY[k]; pcC0y[k] = pg.cy; } }
+        else {
+          const lk = PC_LEAK * dt;
+          if (eMax >= eMin) {
+            const mid = -(eMax + eMin) / 2, slack = Math.max(0, PC_TOL - (eMax - eMin) / 2);
+            let want = pl.c > lk ? pl.c - lk : pl.c < -lk ? pl.c + lk : 0;
+            want = clamp(want, mid - slack, mid + slack);
+            pl.c += clamp(want - pl.c, -PC_RATE, PC_RATE);
+          }
+          if (fMax >= fMin) {
+            const mid = -(fMax + fMin) / 2, slack = Math.max(0, PC_TOL - (fMax - fMin) / 2);
+            let want = pg.cy > lk ? pg.cy - lk : pg.cy < -lk ? pg.cy + lk : 0;
+            want = clamp(want, mid - slack, mid + slack);
+            pg.cy += clamp(want - pg.cy, -PC_RATE, PC_RATE);
+          }
+        }
+        for (let k = 0; k < 4 && k < pcC.length; k++) {
+          if (pcWas[k] && !(pcC0[k] === pcC0[k])) pcC0[k] = pl.c;
+          if (pcWas[k] && !(pcC0y[k] === pcC0y[k])) pcC0y[k] = pg.cy;
+        }
+      }
+      pl.swing = swing;
+      if (!(pl.c === pl.c)) pl.c = 0;
+      if (!(pg.cy === pg.cy)) pg.cy = 0;
+      if (swing && !any && eMinNone()) {
+        const lk = PC_LEAK * dt;
+        pl.c = pl.c > lk ? pl.c - lk : pl.c < -lk ? pl.c + lk : 0;
+        pg.cy = pg.cy > lk ? pg.cy - lk : pg.cy < -lk ? pg.cy + lk : 0;
+      }
+      pl.c = clamp(pl.c, -PAGE_PC_MAX, PAGE_PC_MAX);
+      // [polish] the feed-forward share fy widens the clamp for as long as it lasts; it shrinks at the leak rate (so cy
+      // gives it back at <= PC_LEAK px/s, the accepted per-stance creep)
+      { const lk = PC_LEAK * dt; pg.fy = pg.fy > lk ? pg.fy - lk : pg.fy < -lk ? pg.fy + lk : 0; }
+      pg.cy = clamp(pg.cy, -PAGE_PC_MAX + Math.min(0, pg.fy), PAGE_PC_MAX + Math.max(0, pg.fy));
+      // back on the home line with the home camera: the small leftovers settle to 0 (the 1D path takes over then)
+      if (brain.behaviour !== 'page' && pg.t === 0 && z === 0) {
+        const lk = PC_LEAK * dt;
+        pg.cy = pg.cy > lk ? pg.cy - lk : pg.cy < -lk ? pg.cy + lk : 0;   // (<= 0.5 px/s, even with all paws planted)
+        if (Math.abs(pg.eyeZ) < 0.05) pg.eyeZ = 0; else pg.eyeZ -= Math.sign(pg.eyeZ) * Math.min(Math.abs(pg.eyeZ), dt);
+        if (Math.abs(pg.cy) < 0.05) pg.cy = 0;
+      }
+    }
+    /** [ROAM] the 2D twin of place(): canvas left/top from the eye (x, z) and the camera blend; lens shift x and y */
+    function placePage() {
+      const p = anim.position, x = p.x, z = p.z || 0;
+      const e = (x - pl.eye) * pg.kx;
+      pl.pageX = pl.eye * pg.kx + pg.ox + e + pl.b + pl.c;
+      const target = pl.pageX - e - M.W / 2;
+      const l = M.vw >= M.W ? clamp(target, 0, M.vw - M.W) : (M.vw - M.W) / 2;
+      const tt = pageTop({ vh: M.vh, pxPerCm: M.pxPerCm, eyeZ: pg.eyeZ, ky: Number.isFinite(pg.ky) ? pg.ky : 0, cy: pg.cy, groundY: M.groundY, H: M.H, u: pg.u });
+      if (carryLive) {
+        const d = window.devicePixelRatio || 1, base = Math.round(tt * d) / d;
+        overlay.place(l, tt - clamp((p.y || 0) * M.pxPerCm, 0, Math.max(0, base)));
+        pl.rise = Math.max(0, (base - overlay.top) / M.pxPerCm);
+        pg.offY = 0;
+      } else {
+        // the canvas stays inside the viewport (top always; bottom once the root is inside the box, not in the corridor)
+        const inBox = pg.box && z <= pg.box.z1 - 0.5;
+        let top = Math.max(0, tt);
+        if (inBox && M.vh >= M.H) top = Math.min(top, M.vh - M.H);
+        overlay.place(l, top);
+        pl.rise = 0;
+        pg.offY = clamp(tt - overlay.top, -PAGE_CAP_Y, PAGE_CAP_Y);
+      }
+      const cap = Math.max(0, M.W / 2 - OFF_KEEP * M.pxPerCm);
+      pl.off = clamp(target - overlay.left, -cap - e, cap - e);
+      view.setImageOffset(pl.off, pg.offY);
     }
 
     // [M2 P3] parallax correction c: keep the mean page position of the paws that stay planted fixed (I2)
@@ -504,7 +835,19 @@
       // cursor → stage cm look target (only when near the head; approximate head = canvas centre, ~10 cm up)
       ctx.over = input.over;
       ctx.cursor = null;
-      if (input.has) {
+      if (input.has && pg.live) {
+        // [ROAM] the kitten may be anywhere on the page: heights are measured from its own floor row, depth from its z
+        const z = anim.position.z || 0, gp = pageGround(M.groundY, M.H, pg.u);
+        const hx = overlay.left + M.W / 2 + pl.off, hy = overlay.top + pg.offY + gp - 10 * M.pxPerCm;
+        const dx = input.x - hx, dy = input.y - hy;
+        if (dx * dx + dy * dy < LOOK_RADIUS * LOOK_RADIUS) {
+          const floorY = M.vh - FLOOR_LIFT * M.pxPerCm + z * (Number.isFinite(pg.ky) ? pg.ky : 0) + pg.cy;
+          cursorArr[0] = (input.x - pl.b - pl.c) / M.pxX;
+          cursorArr[1] = (floorY - input.y) / M.pxPerCm;
+          cursorArr[2] = z + 18;
+          ctx.cursor = cursorArr;
+        }
+      } else if (input.has) {
         const hx = overlay.left + M.W / 2 + pl.off, hy = overlay.top + M.groundY - 10 * M.pxPerCm;
         const dx = input.x - hx, dy = input.y - hy;
         if (dx * dx + dy * dy < LOOK_RADIUS * LOOK_RADIUS) {
@@ -536,8 +879,11 @@
         const e = evs[i];
         if (e.type === 'drag-move' || e.type === 'drag-end') { e.vxCm = (Number(e.vx) || 0) / M.pxX; e.vyCm = -(Number(e.vy) || 0) / M.pxPerCm; }
         else if (e.type === 'drag-start' && glOk) { scruffPage(gripStart); gripStartOk = true; }
+        if (e.type === 'drag-end' && pg.on) pageDropZone(e);   // [ROAM] zone + mid-page rebase before the brain drops it
       }
       brain.update(dt, evs, ctx);
+      if (pg.cap && typeof brain.takeRelocate === 'function') { const rel = brain.takeRelocate(); if (rel) pageRelocate(rel); }
+      if (pg.relocT >= 0) pageRelocStep(dt);
       if (pendingHome === pendingHome) applyHome();
       if (edgeMode === 'enter') { edgeT += dt; if (brain.behaviour !== 'enter' || edgeT > ARRIVE_MAX) endEdge(); }
       // pet fallback: until the brain drives setPetting itself (feature 'brain-pet'), main feeds the input's stroke
@@ -545,7 +891,8 @@
         if (petCtx.active && ctx.pet) { anim.setPetting(petCtx.level, petCtx.hand); petFed = true; }
         else if (petFed) { anim.setPetting(0, null); petFed = false; }
       }
-      carryStep(dt, evs);
+      // [ROAM] before the scruff target: the carry then works in the home floor frame
+      if (!pg.cap || pageLiftStep()) carryStep(dt, evs);
       if (purringNow) purrT += dt;
       const pose = anim.update(dt);
       // carry mode: carried, then the fall / landing of the drop, until the root is back on the floor
@@ -554,12 +901,14 @@
       if (ast === 'carried') carryLive = true;
       else if (carryLive && !(ay > 0) && ast !== 'fall') carryLive = false;
       if (wasCarry !== carryLive) { pcReset(); pcX = anim.position.x; pl.c = 0; }
-      correct(dt);
-      place();
+      pg.live = pageLiveNow();
+      if (pg.live) { pageCamStep(dt); correctPage(dt); placePage(); }   // [ROAM] 2D placement (camera blend, eye x/z)
+      else { correct(dt); place(); }
       S.copyPose(rpose, pose);
       rpose.pos[0] = anim.position.x - pl.eye;   // [M2] the camera follows the root lazily (EYE_BAND)
+      if (pg.live) rpose.pos[2] = pose.pos[2] - pg.eyeZ;   // [ROAM] and in depth
       if (carryLive) rpose.pos[1] = pose.pos[1] - pl.rise;   // [M3] the canvas carries the rise; the pose keeps the rest
-      rnd.eye = pl.eye; rnd.rise = carryLive ? pl.rise : 0;
+      rnd.eye = pl.eye; rnd.rise = carryLive ? pl.rise : 0; rnd.eyeZ = pg.live ? pg.eyeZ : 0;
       view.setPose(rpose);
       poseStamp++;
       view.setGround(carryLive ? -pl.rise : 0);   // the floor (and its shadow) stays on the page floor
@@ -626,6 +975,7 @@
       const bh = brain.behaviour, st = anim.state;
       const air = !!(anim.debug && anim.debug.R && anim.debug.R.air);
       const walk = visible && glOk && !reduced && !carryLive && !air && st !== 'carried' && st !== 'fall' && bh !== 'carry' && bh !== 'sleep'
+        && !pg.live && bh !== 'page'   // [ROAM] mid-page: the fade, never a walk-off
         && typeof anim.supports === 'function' && anim.supports('exit') && M.vwCm > 0;
       const side = nearestSide(anim.position.x), toX = outsideX(side) + side * 4;   // aim beyond the line (no slow-down inside)
       // edgeX: the viewport edge in stage x as the kitten is placed (offset b and the parallax correction c included),
@@ -676,7 +1026,18 @@
       if (!mounted || edgeMode) return;
       const r = { hiddenMs: Math.round(hiddenMs), plan: 'none', adopt: null, preS: 0, label: null };
       if (pendingAdopt === pendingAdopt) r.adopt = applyAdopt();
-      if (r.adopt !== 'walk') {
+      const bp = brain.info().page;
+      if (r.adopt !== 'walk' && typeof brain.tabReturn === 'function' && (brain.behaviour === 'page' || (bp && bp.phase === 'pet'))) {
+        // [ROAM] roaming when hidden: < 60 s resumes in place; longer: found at home (relocated now), loafed / asleep per
+        // today's pre-roll rules
+        let pr = 'resume';
+        try { pr = brain.tabReturn(hiddenMs / 1000); } catch (_) { pr = 'resume'; }
+        const rel = typeof brain.takeRelocate === 'function' ? brain.takeRelocate() : null;
+        if (rel) { pageRelocate(rel === 'reduced' ? 'tab' : rel); }
+        r.plan = pr === 'resume' ? 'none' : pr;
+        if (pr === 'loaf') r.preS = preRoll(RETURN_LOAF_PRE, 1 / 60, null);
+        else if (pr === 'sleep') { r.preS = preRoll(RETURN_SLEEP_MAX, 1 / 30, () => brain.label === 'sleep'); r.preS += preRoll(RETURN_SETTLE, 1 / 60, null); }
+      } else if (r.adopt !== 'walk') {
         // a loaf holds until the next request (anim.busy): it still counts as idle at home
         r.plan = returnPlan(hiddenMs, { behaviour: brain.behaviour, busy: (!!anim.busy && anim.state !== 'loaf') || brain.busy, state: anim.state });
         if (r.plan === 'loaf' && brain.request('loaf')) r.preS = preRoll(RETURN_LOAF_PRE, 1 / 60, null);
@@ -795,6 +1156,7 @@
       reduced = !!(mql && mql.matches);
       brain.setReduced(reduced);
       if (typeof anim.setReducedMotion === 'function') anim.setReducedMotion(reduced);
+      if (pg.cap) layoutDirty = true;   // [ROAM] page roaming on / off with it
     };
     listen(window, 'resize', onResize, false);
     listen(document, 'visibilitychange', onVis, false);
@@ -818,7 +1180,7 @@
 
     // [M3 §1.4] live settings for the brain (roam, sound): at mount and on every change
     function pushSettings() {
-      if (typeof brain.setSettings === 'function') { try { brain.setSettings({ roam: !!settings.roam, sound: !!settings.sound }); } catch (_) { /* ignore */ } }
+      if (typeof brain.setSettings === 'function') { try { brain.setSettings({ roam: !!settings.roam, sound: !!settings.sound, pageWalk: !!settings.pageWalk }); } catch (_) { /* ignore */ } }
     }
     pushSettings();
 
@@ -890,6 +1252,23 @@
         adopt: { n: adoptInfo.n, last: adoptInfo.last, pending: pendingAdopt === pendingAdopt ? pendingAdopt : null },
         cursorDist: ctx.cursorDist,
         calm: st.calm || null,
+        page: pageDebug(),
+      };
+    }
+    /** [ROAM] MK.debug.page(): page roaming state in page px (§3.5) */
+    function pageDebug() {
+      const bp = (brain.info().page) || {};
+      const p = anim.position, z = p.z || 0, ky = Number.isFinite(pg.ky) ? pg.ky : 0, B = pg.box;
+      const yHome = M.vh - FLOOR_LIFT * M.pxPerCm;
+      const r2 = (v) => Math.round(v * 100) / 100;
+      return {
+        on: pg.on && pg.ok, cap: pg.cap, live: pg.live, t: r2(pg.t), u: pg.u, phase: bp.phase || null, label: brain.label,
+        behaviour: brain.behaviour, camera: brain.camera || 'home',
+        root: [r2(p.x * M.pxX + pl.b + pl.c), r2(yHome + z * ky + pg.cy)], z, eye: [pl.eye, pg.eyeZ], cy: pg.cy, offY: pg.offY, ky,
+        box: B ? { l: r2(B.x0 * M.pxX + pl.b), t: r2(yHome + B.z0 * ky), r: r2(B.x1 * M.pxX + pl.b), b: r2(yHome + B.z1 * ky), x0: B.x0, x1: B.x1, z0: B.z0, z1: B.z1 } : null,
+        bandTop: B ? B.bandTop : null, restLeft: bp.restLeft, firstIn: bp.firstIn, lastZone: bp.lastZone || null,
+        roams: bp.roams || 0, homes: bp.homes || 0, homeCause: bp.homeCause || null, drops: pg.drops, relocs: pg.relocs,
+        lastReloc: pg.lastReloc, tele: pg.tele, canvas: { x: overlay.left, y: overlay.top, w: M.W, h: M.H },
       };
     }
 
@@ -1040,6 +1419,7 @@
       cancel() { if (input.synth.cancel) input.synth.cancel(); },
       stroke(so) { return input.synth.stroke ? input.synth.stroke(so) : undefined; },
       get head() { return info().head; },
+      page: pageDebug,   // [ROAM]
     };
     return handle;
   }
@@ -1053,5 +1433,6 @@
     returnPlan,
     SLEEP_GATE,
     IDLE_GATE,
+    page: { box: pageBox, top: pageTop, ground: pageGround, lift: pageLift, drop: pageDrop, smooth: smooth01, G1: PAGE_G1, BLEND: PAGE_BLEND },   // [ROAM] pure math
   };
 })(globalThis.MochiKitten = globalThis.MochiKitten || {});

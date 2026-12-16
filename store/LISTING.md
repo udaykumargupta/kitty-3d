@@ -1,10 +1,10 @@
-# Chrome Web Store listing: Kitty 3D 2.0.0
+# Chrome Web Store listing: Kitty 3D 2.3.0
 
 Copy each field into the developer dashboard (https://chrome.google.com/webstore/devconsole).
 
 ## Package
 
-- Upload: `store/upload/kitty-3d-2.0.0-store.zip` (manifest at the zip root, version 2.0.0).
+- Upload: `store/upload/kitty-3d-2.3.0-store.zip` (manifest at the zip root, version 2.3.0). If the item already exists in the dashboard with an earlier version, upload this zip under **Package** instead.
 - The package carries the store **name and summary in 21 languages** (`_locales/`). The store shows the user's own language automatically, and people searching in that language can find it.
 
 ## Name and summary (come from the package)
@@ -44,10 +44,10 @@ Why this name: the brand comes first. "Kitty 3D" turned up no existing listing, 
 ## Privacy practices tab
 
 **Single purpose:**
-Shows an animated 3D kitten companion along the bottom of web pages that the user can pet, click and carry.
+Shows an animated 3D kitten companion on web pages that the user can pet, click and carry.
 
 **Permission justifications:**
-- `storage`: Saves the user's settings (on/off, kitten name, size, sound, strolling, effects, quality and the list of sites where the kitten is hidden) in local extension storage.
+- `storage`: Saves the user's settings (on/off, kitten name, size, sound, strolling, walking all over the page, effects, quality, the kitten's home spot and the list of sites where the kitten is hidden) in local extension storage.
 - `scripting`: Injects the kitten's drawing and animation scripts into a tab when the user turns it on, including tabs that were already open, so the kitten appears without reloading the page.
 - Host permission `<all_urls>`: The kitten is meant to appear on any web page the user visits. Access is needed only to add the kitten's own canvas to the page. The extension does not read, collect or send page content.
 

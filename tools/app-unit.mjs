@@ -3,24 +3,26 @@
 // tools/app-fake-animator.mjs. Covers DESIGN §2.1/2.2/2.4 and the review must-fixes 1, 4 (fallback), 8, 9.
 //
 //   node tools/app-unit.mjs            → prints a pass/fail list, exit 1 on any failure
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { createFakeAnimator, HOVER_KINDS } from './app-fake-animator.mjs';
+import { createFakeAnimator, HOVER_KINDS, OLD_HOVER_KINDS } from './app-fake-animator.mjs';
+// [hover2 fix] roll plays only on the page (at home its belly is below the viewport edge): the home loop's pool
+const HOME_LOOP_KINDS = HOVER_KINDS.filter((k) => k !== 'roll');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const results = [];
 const check = (ok, msg, detail) => { results.push({ ok: !!ok, msg, detail }); };
 
-function loadMK() {
+function loadMK(brainFile = 'extension/app/brain.js') {
   const win = new EventTarget();
   const doc = new EventTarget();
   doc.visibilityState = 'visible';
   doc.documentElement = { clientWidth: 1280, clientHeight: 800 };
   const ctx = vm.createContext({ console, EventTarget, Event, Math, Promise, window: win, document: doc, performance });
   ctx.globalThis = ctx;
-  for (const f of ['extension/engine/math.js', 'extension/app/interaction.js', 'extension/app/brain.js']) {
+  for (const f of ['extension/engine/math.js', 'extension/app/interaction.js', brainFile]) {
     vm.runInContext(readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f });
   }
   return { MK: ctx.MochiKitten, win, doc };
@@ -143,66 +145,58 @@ const KY = 740;
   w.move(x + 200, KY); await w.step(0.3); w.move(x, KY); await w.step(0.6);
   check(w.hoverActions().length === 1, 'after a real leave + return the hover works again');
 }
-// 5. bag: 30 hovers, no immediate repeats, every kind before any appears 3 times
+// 5. [HOVER] 30 short hover visits (rest 1.1 s, leave): each opens with a greeting; first = dance; no immediate repeat
 {
-  const w = makeWorld({ hoverKinds: HOVER_KINDS, hoverDur: 0.5 });
+  const w = makeWorld({ hoverKinds: OLD_HOVER_KINDS, hoverDur: 0.5 });
   const x = w.kittenPx();
-  const seq = [];
+  const firsts = [];
   for (let i = 0; i < 30; i++) {
+    const n0 = w.hoverActions().length;
     w.move(x + (i % 2 ? 1 : -1) * 2, KY);
-    await w.step(0.5);
+    await w.step(1.1);
     const a = w.hoverActions();
-    if (a.length) seq.push(a[a.length - 1][0]);
-    await w.step(0.6);
-    w.move(x + 300, KY); await w.step(0.25);
+    if (a.length > n0) firsts.push(a[n0][0]);
+    w.move(x + 300, KY); await w.step(2.5);
   }
-  const hov = [];
-  for (const r of w.hoverActions()) hov.push(r[0]);
+  const hov = w.hoverActions().map((r) => r[0]);
   let rep = 0; for (let i = 1; i < hov.length; i++) if (hov[i] === hov[i - 1]) rep++;
-  check(hov.length >= 30 && hov[0] === 'dance', 'bag: one action per hover, first = dance', hov.length);
-  check(rep === 0, 'bag: no immediate repeat over 30 hovers', hov.join(','));
-  const counts = {}; let ok = true; const seen = new Set();
-  const MAIN = HOVER_KINDS.filter((k) => !w.MK.Brain.MAIN_EXCLUDE.includes(k));
-  for (const k of hov) { counts[k] = (counts[k] || 0) + 1; seen.add(k); if (counts[k] >= 3 && seen.size < MAIN.length) ok = false; }
-  check(ok && MAIN.every((k) => seen.has(k)), 'bag: every main-bag kind appears before any kind appears 3 times (B3, 10 lively kinds)', counts);
-  check(!hov.includes('slowBlink'), 'bag (I4): slowBlink is never drawn from the main bag', counts);
+  const M = w.MK.Brain.HOVER_META;
+  check(firsts.length === 30 && firsts[0] === 'dance', 'HOVER visits: one greeting per visit, the first = dance', firsts.length);
+  check(firsts.every((k) => M[k][0] === 'L' && M[k][2] === 1), 'HOVER visits: every greeting is lively and greet-eligible', firsts.join(','));
+  let same = 0; for (let i = 1; i < firsts.length; i++) if (firsts[i] === firsts[i - 1]) same++;
+  check(same === 0 && rep === 0, 'HOVER visits: a greeting is never the last visit\'s; no immediate repeat over 30 visits', { firsts: firsts.join(','), all: hov.join(',') });
 }
-// 5b. I4: slowBlink still appears as a calm extra (pointer keeps resting)
-{
-  let seenExtra = false;
-  for (let s = 1; s <= 12 && !seenExtra; s++) {
-    const w = makeWorld({ hoverKinds: HOVER_KINDS, hoverDur: 1.0, seed: s });
-    w.move(w.kittenPx(), KY);
-    await w.step(16);
-    const a = w.hoverActions().map((r) => r[0]);
-    if (a.slice(1).includes('slowBlink')) seenExtra = true;
-  }
-  check(seenExtra, 'I4: slowBlink still drawn as a calm extra while the pointer rests');
-}
-// 5c. a kind whose supports() turns true mid-session joins at the next bag refill
+// 5c. a kind whose supports() turns true mid-loop joins at the next bag refill
 {
   const base = ['dance', 'pawLifts', 'headTilt', 'bat', 'groom', 'stretch', 'knead', 'slowBlink', 'wander', 'walkPath', 'perk', 'sniff', 'lookAround', 'lookAbout', 'walkTo', 'sit', 'stand'];
-  const w = makeWorld({ hoverKinds: HOVER_KINDS, hoverDur: 0.5, supports: base });
-  const x = w.kittenPx();
-  const hover = async () => { w.move(x + 2, KY); await w.step(0.5); w.move(x - 1, KY); await w.step(0.6); w.move(x + 300, KY); await w.step(0.25); };
-  for (let i = 0; i < 4; i++) await hover();
+  const w = makeWorld({ hoverKinds: HOVER_KINDS, hoverDur: 0.8, supports: base });
+  w.move(w.kittenPx(), KY);
+  await w.step(12);
   const before = w.hoverActions().map((r) => r[0]);
   w.anim.supportSet.add('pounceInPlace');
-  for (let i = 0; i < 16; i++) await hover();
+  await w.step(40);
   const after = w.hoverActions().map((r) => r[0]).slice(before.length);
   const firstNew = after.indexOf('pounceInPlace');
-  check(!before.includes('pounceInPlace') && firstNew >= 0 && firstNew <= 7 + 7, 'a kind flipping supports() mid-session joins the next bag refill', { before, after });
-  check(!w.hoverActions().some((r) => r[0] === 'wiggle' || r[0] === 'roll'), 'unsupported kinds are never requested', after);
+  check(!before.includes('pounceInPlace') && firstNew >= 0 && firstNew <= 8 + 8, 'HOVER a kind flipping supports() mid-loop joins the next bag refill', { before, after });
+  check(!w.hoverActions().some((r) => r[0] === 'wiggle' || r[0] === 'roll' || r[0] === 'wave'), 'unsupported kinds are never requested', after);
 }
-// 6. pointer keeps resting → ≤ 2 calm extras
+// 6. pointer keeps resting (interaction-driven) → the loop goes on: 60 s, ≥ 12 gestures, no repeats, beats 0.6-1.6 s
+//    ([hover2] lead decision 5: was 0.5-1.5 s; now 0.6-1.6 s plus a 1.8-2.4 s "just looking at you" beat every 5-7)
 {
-  const w = makeWorld({ hoverDur: 1.5 });
+  const w = makeWorld({ hoverKinds: OLD_HOVER_KINDS, hoverDur: 1.5 });
   w.move(w.kittenPx(), KY);
-  await w.step(20);
-  const a = w.hoverActions().map((r) => r[0]);
-  check(a[0] === 'dance' && a.length === 3 && a.slice(1).every((k) => w.MK.Brain.CALM.includes(k)), 'resting: dance + exactly 2 calm extras in 20 s', a);
-  const gaps = w.hoverActions().map((r) => r[2]);
-  check(gaps.length < 2 || gaps[1] - gaps[0] >= 1.5 + 3.4, 'first extra ≥ 3.5 s after the previous action ended', gaps);
+  await w.step(60);
+  const r = w.hoverActions();
+  const a = r.map((q) => q[0]);
+  let rep = 0; for (let i = 1; i < a.length; i++) if (a[i] === a[i - 1]) rep++;
+  const gaps = []; for (let i = 1; i < r.length; i++) gaps.push(+(r[i][2] - r[i - 1][2] - 1.5).toFixed(3));
+  check(a[0] === 'dance' && a.length >= 12 && rep === 0 && w.input.over, 'HOVER resting 60 s (real interaction): dance, then ≥ 12 gestures, no immediate repeat', a);
+  check(gaps.every((g) => (g >= 0.6 - 0.02 && g <= 1.6 + 0.05) || (g >= 1.8 - 0.02 && g <= 2.4 + 0.05)) && gaps.some((g) => g >= 1.78),
+    'HOVER beats between gestures 0.6-1.6 s, with a 1.8-2.4 s look beat now and then', gaps);
+  const lab = w.log.filter((l) => l[0] > 1 && !/^hover-/.test(l[1]));
+  check(lab.length === 0, 'HOVER resting: the label stays hover-* (gesture or hover-beat) the whole time', lab.slice(0, 5));
+  w.move(w.kittenPx() + 300, KY); await w.step(6);
+  check(w.brain.behaviour === 'home' && !w.brain.info().hover.loop, 'HOVER pointer moved off → the loop ends, home', w.brain.behaviour);
 }
 // 7. click during a hover action, the old promise resolves 'interrupted' LATE → the wander keeps running
 {
@@ -261,6 +255,11 @@ const KY = 740;
   w.anim.setPosition(w.anim.position.x + 200 / 9.6); // the kitten moves under the still pointer
   await w.step(2);
   check(w.hoverActions().length === 0 && !w.input.over, 'kitten moving under a still pointer never starts a hover');
+  // [HOVER] a kitten that walks slowly under a still pointer (and stays there 12 s) never starts the loop
+  const x0 = w.anim.position.x;
+  for (let i = 0; i < 60; i++) { w.anim.setPosition(x0 - 20 + i / 3); await w.step(1 / 10); }
+  await w.step(12);
+  check(w.hoverActions().length === 0 && !w.input.over && !w.brain.info().hover.loop, 'HOVER kitten walking under a still pointer (then resting under it 12 s): no loop');
 }
 // 11. fallback wander (animator without 'wander'): targets in bounds, home in ≈ 10 s
 {
@@ -296,7 +295,7 @@ const KY = 740;
   const x = w.kittenPx();
   for (let i = 0; i < 12; i++) { w.move(x + (i % 2 ? 1 : -1) * 2, KY); await w.step(0.5); w.move(x - 1, KY); await w.step(2.8); w.move(x + 300, KY); await w.step(0.3); }
   for (const r of w.hoverActions()) seq.push(r[0]);
-  check(seq.length >= 6 && seq.every((k) => w.MK.Brain.REDUCED_OK.includes(k)), 'reduced: every hover draws a calm kind (bag policy unchanged by I4)', seq);
+  check(seq.length >= 6 && seq.every((k) => w.MK.Brain.REDUCED_OK.includes(k) && w.MK.Brain.HOVER_META[k][0] === 'C'), 'reduced: every hover draws a calm, reduced-ok kind', seq);
 }
 
 // =====================================================================================================================
@@ -307,8 +306,9 @@ const M3 = process.argv.includes('--m2') ? null : {};
 const SEEDS = +(process.argv.find((a) => a.startsWith('--seeds='))?.slice(8) || 200);
 
 function brainWorld(o = {}) {
-  const { MK } = loadMK();
-  const anim = createFakeAnimator({ supports: o.supports || 'all', dur: o.dur, reduced: !!o.reduced, seed: o.seed || 7, hoverDur: o.hoverDur });
+  const { MK } = loadMK(o.brainFile);
+  const anim = createFakeAnimator({ supports: o.supports || 'all', dur: o.dur, reduced: !!o.reduced, seed: o.seed || 7, hoverDur: o.hoverDur,
+    wrapFast: o.wrapFast, wrapIgnore: o.wrapIgnore, wrapDur: o.wrapDur, noHover2: o.noHover2, quickSettle: o.quickSettle });   // [hover2] stubs' options
   const pxPerCm = 9.6;
   const vwCm = (o.vw || 1280) / pxPerCm;
   const minX = 11, maxX = vwCm - 11;
@@ -753,7 +753,7 @@ if (M3) {
     await w.step(gap - (w.t - tEnd));
     const t0 = w.t; w.event({ type: 'hover-rest' }); await w.step(0.1);
     const k = w.anim.requests.find((r) => HOVER_KINDS.includes(r[0]) && r[2] >= t0 - 1e-9);
-    if (gap < 3) check(k && w.MK.Brain.CALM.includes(k[0]) && w.brain.info().hover.extras >= 1, 'M3 task5: hover-rest 2.0 s after a pet → one calm extra only', k && k[0]);
+    if (gap < 3) check(k && w.MK.Brain.HOVER_META[k[0]][0] === 'C' && w.brain.info().hover.extras >= 1, 'M3 task5: hover-rest 2.0 s after a pet → one calm extra only', k && k[0]);
     else check(k && w.brain.info().hover.extras === 0, 'M3 task5: hover-rest 3.1 s after a pet → the normal bag', k && k[0]);
   }
 
@@ -1204,6 +1204,898 @@ if (M4) {
     const i = w.brain.info();
     check(['brain-hunt', 'brain-bat', 'brain-edge', 'brain-adopt'].every((f) => i.features.includes(f)) && i.hunt && i.edge && 'count' in i.hunt && 'plan' in i.edge,
       'M4 §1.4: info() hunt / edge fields and features');
+  }
+}
+
+// =====================================================================================================================
+// [ROAM] "Walk all over the page" (ROAM-DESIGN §1.2-1.4, §3.4, test plan §5.3): the brain's page state machine on the
+// fake animator (roamPage roam / home / stop). Every check is prefixed "ROAM".
+// =====================================================================================================================
+if (!process.argv.includes('--no-page')) {
+  // the medium 1280 x 800 roam box (§2.3; brainWorld's 9.6 px/cm floor): x 13..120, z −125.7..−18.6, band line −10.6
+  const BOX = { ok: true, x0: 13, x1: 120, z0: -125.7, z1: -18.6, bandZ: -10.6, ky: 5.08 };
+  function pageWorld(o = {}) {
+    const w = brainWorld(o);
+    const vwCm = 1280 / 9.6;
+    const page = o.page === null ? undefined : Object.assign({}, BOX, o.page || {});
+    w.world = { vwCm, homeX: o.homeX ?? 60, minX: 11, maxX: vwCm - 11, floorCm: vwCm - 22, pxPerCm: 9.6, homeMin: 21, homeMax: vwCm - 21, page };
+    w.brain.setWorld(w.world);
+    w.brain.setSettings({ roam: o.roam ?? true, sound: true, pageWalk: o.pageWalk ?? true });
+    w.lastRoam = () => { const r = w.reqs('roamPage'); return r.length ? r[r.length - 1][1] : null; };
+    w.pg = () => w.brain.info().page;
+    return w;
+  }
+  const keepAwake = (ww) => { if (Math.round(ww.t * 30) % 600 === 0) ww.nearMove(100); else if (Math.round(ww.t * 30) % 600 === 3) ww.park(Infinity); };
+
+  // ---- first roam 25-35 s after the walk-in, then 'walk' once inside the box; camera target follows
+  {
+    const ts = []; let walkOk = 0, camOk = 0, boxOk = 0;
+    for (let s = 1; s <= 12; s++) {
+      const w = pageWorld({ seed: s });
+      await w.until(() => w.brain.behaviour === 'page', 45, 30);
+      ts.push(w.t);
+      await w.until(() => !!w.lastRoam(), 3, 30);
+      const r = w.lastRoam();
+      if (r && r.box && r.box.z1 === BOX.z1 && r.box.x0 === BOX.x0) boxOk++;
+      const lbl0 = w.brain.label, cam0 = w.brain.camera;
+      await w.until(() => w.pg().phase === 'walk', 6, 30);
+      if (lbl0 === 'page-out' && w.brain.label === 'page-walk' && w.anim.position.z <= BOX.z1 + 0.5) walkOk++;
+      if (cam0 === 'home' && w.brain.camera === 'page') camOk++;
+    }
+    const lo = Math.min(...ts), hi = Math.max(...ts);
+    check(ts.every((t) => t >= 25.4 && t <= 35.5) && hi - lo > 3, 'ROAM first roam 25-35 s after the walk-in (12 seeds, spread)', { lo, hi });
+    check(boxOk === 12 && walkOk === 12 && camOk === 12, 'ROAM out → walk inside the box; roamPage gets the box; camera home → page', { boxOk, walkOk, camOk });
+  }
+  // ---- OFF = baseline: pageWalk false (or no page field) changes no request, label or vocal over 9 min, incl. sleep
+  {
+    let same = 0, n = 0; const diffs = [];
+    for (const s of [3, 11, 29]) {
+      const run = async (mk) => {
+        const w = mk(); const lab = [];
+        await w.step(540, 30, (ww) => { if (Math.round(ww.t * 30) === 3000) ww.event({ type: 'click', x: 600, y: 740 }); if (ww.labels.length && lab[lab.length - 1] !== ww.brain.label) lab.push(ww.brain.label); });
+        return JSON.stringify([w.anim.requests.map((r) => [r[0], +r[2].toFixed(3)]), w.labels.map((l) => [+l[0].toFixed(3), l[1]]), w.vocals]);
+      };
+      const a = await run(() => brainWorld({ seed: s }));
+      const b = await run(() => pageWorld({ seed: s, pageWalk: false }));
+      const c = await run(() => { const w = pageWorld({ seed: s, pageWalk: true }); w.brain.setReduced(true); w.brain.setReduced(false); w.brain.setSettings({ pageWalk: false }); return w; });
+      const d = await run(() => pageWorld({ seed: s, page: { ok: false } }));
+      for (const x of [b, c, d]) { n++; if (x === a) same++; else diffs.push(s); }
+    }
+    check(same === n, 'ROAM switch off / page field too small = baseline: identical requests, labels and vocals for 9 min (3 seeds × 3 variants, sleep + click)', { same, n, diffs });
+  }
+  // ---- gates: no start while the pointer rests on the kitten, while petting, mid act; reduced / no kind / page.ok false never
+  {
+    const w = pageWorld({ seed: 5 });
+    await w.step(24, 30);
+    w.ctx.over = true;
+    await w.step(14, 30);
+    const none = w.reqs('roamPage').length === 0;
+    w.ctx.over = false;
+    await w.until(() => w.brain.behaviour === 'page', 10, 30);
+    check(none && w.brain.behaviour === 'page', 'ROAM no start while the pointer rests on the kitten; starts once it leaves', { none, b: w.brain.behaviour });
+    const r = pageWorld({ seed: 5, reduced: true }); await r.step(120, 30);
+    const k = pageWorld({ seed: 5, supports: [...['walkTo', 'sit', 'stand', 'roamTo', 'loaf', 'sleep', 'wake', 'pickup', 'drop', 'yawn', 'groomSit', 'shift', 'lookAbout']] }); await k.step(120, 30);
+    const z = pageWorld({ seed: 5, page: { ok: false } }); await z.step(120, 30);
+    const nb = pageWorld({ seed: 5, page: null }); await nb.step(120, 30);
+    check([r, k, z, nb].every((x) => x.reqs('roamPage').length === 0 && x.brain.behaviour !== 'page'), 'ROAM never with reduced motion, without the roamPage kind, page.ok false or no page field (120 s)');
+    const ra = pageWorld({ seed: 5 }); ra.anim.setReducedMotion(true); await ra.step(60, 30);
+    check(ra.reqs('roamPage').length === 0, 'ROAM animator says roamPage unsupported (reduced) → never');
+  }
+  // ---- click while roaming → 'page-home' at once, home request, sits at home, rest 180-300 s from the sit
+  {
+    const rests = []; let quick = 0, sat = 0, camHome = 0, mew = 0;
+    for (let s = 1; s <= 8; s++) {
+      const w = pageWorld({ seed: s, homeX: 60 });
+      w.brain.request('quiet', { t: 0 });
+      await w.until(() => w.pg().phase === 'walk', 45, 30);
+      await w.step(4, 30);
+      const t0 = w.t;
+      w.event({ type: 'click', x: 600, y: 300 });
+      await w.step(1 / 30, 30);
+      const hr = w.lastRoam();
+      if (w.brain.label === 'page-home' && hr.mode === 'home' && hr.x === 60 && w.pg().homeCause === 'click') quick++;
+      if (w.vocals.some((v) => v[2] >= t0)) mew++;
+      let camT = NaN;
+      await w.until(() => { if (camT !== camT && w.brain.camera === 'home') camT = w.t; return w.brain.behaviour === 'home'; }, 20, 30);
+      const p = w.anim.position;
+      if (w.brain.behaviour === 'home' && Math.abs(p.x - 60) < 0.5 && p.z === 0 && w.anim.state === 'sit' && w.brain.restX === 60) sat++;
+      if (camT === camT && camT < w.t - 0.3) camHome++;
+      rests.push(w.pg().restLeft);
+    }
+    check(quick === 8 && mew >= 6, 'ROAM click → label page-home within 1 frame, roamPage home to the saved home x, a click vocal', { quick, mew });
+    check(sat === 8 && camHome === 8, 'ROAM home: sitting at home x (z 0), restX = home; camera target home before the sit', { sat, camHome });
+    check(rests.every((r) => r >= 179.9 && r <= 300.1), 'ROAM rest timer 180-300 s from the sit', rests.map((r) => +r.toFixed(1)));
+  }
+  // ---- after click-home: kept awake → next roam 180-310 s later; a click during the home walk is only a glance
+  {
+    const w = pageWorld({ seed: 4 });
+    await w.until(() => w.pg().phase === 'walk', 45, 30);
+    w.event({ type: 'click', x: 600, y: 300 });
+    await w.step(0.5, 30);
+    const nHome = w.reqs('roamPage').filter((r) => r[1].mode === 'home').length;
+    w.event({ type: 'click', x: 600, y: 300 });
+    await w.step(0.5, 30);
+    const nHome2 = w.reqs('roamPage').filter((r) => r[1].mode === 'home').length;
+    await w.until(() => w.brain.behaviour === 'home', 20, 30);
+    const tHome = w.t, n0 = w.reqs('roamPage').length;
+    await w.until(() => w.reqs('roamPage').length > n0, 330, 30);
+    const dt = w.t - tHome;
+    check(nHome === 1 && nHome2 === 1, 'ROAM a click during the walk home is a glance (no second home request)', { nHome, nHome2 });
+    // (a sleeping kitten may delay the next roam; the brainWorld cursor is unknown → far: it loafs / sleeps)
+    check(dt >= 180 && w.brain.behaviour === 'page', 'ROAM after click-home the next roam starts no sooner than 180 s', { dt: +dt.toFixed(1) });
+  }
+  {
+    const w = pageWorld({ seed: 9 });
+    await w.until(() => w.pg().phase === 'walk', 45, 30);
+    w.event({ type: 'click', x: 600, y: 300 });
+    await w.until(() => w.brain.behaviour === 'home', 20, 30);
+    const tHome = w.t, n0 = w.reqs('roamPage').length;
+    for (let i = 0; i < 330 * 30 && !(w.reqs('roamPage').length > n0); i++) await w.step(1 / 30, 30, keepAwake);
+    const dt = w.t - tHome;
+    check(dt >= 180 && dt <= 310 && w.brain.behaviour === 'page', 'ROAM kept awake (a near move every 20 s): next roam 180-310 s after the sit', { dt: +dt.toFixed(1) });
+  }
+  // ---- asleep when the rest ends: self-wake p = 1, the roam starts >= 8 s after the wake ends
+  {
+    let ok = 0, slept = 0; const gaps = [];
+    for (let s = 1; s <= 6; s++) {
+      const w = pageWorld({ seed: s });
+      await w.until(() => w.pg().phase === 'walk', 45, 30);
+      w.event({ type: 'click', x: 600, y: 300 });
+      await w.until(() => w.brain.behaviour === 'home', 20, 30);
+      let wakeEnd = NaN, sawSleep = false;
+      const n0 = w.reqs('roamPage').length;
+      await w.until(() => {
+        if (w.brain.behaviour === 'sleep') sawSleep = true;
+        if (w.brain.behaviour === 'sleep' || w.brain.behaviour === 'wake') wakeEnd = w.t;
+        return w.reqs('roamPage').length > n0;
+      }, 600, 30);
+      if (sawSleep) slept++;
+      const g = w.t - wakeEnd; gaps.push(+g.toFixed(2));
+      if (sawSleep && w.brain.behaviour === 'page' && g >= 8) ok++;
+    }
+    check(slept === 6 && ok === 6, 'ROAM asleep at rest end: wakes by itself (p 1) and roams only >= 8 s after the wake', { slept, ok, gaps });
+  }
+  // ---- drops: band zone → home life + rest timer; page zone → roams from where it landed; home unchanged
+  {
+    const lift = async (w) => { w.event({ type: 'drag-start', x: 600, y: 300 }); await w.step(0.2, 30); w.anim.dragTo(w.anim.position.x + 15, 30); await w.step(0.3, 30); };
+    const a = pageWorld({ seed: 2 });
+    await a.until(() => a.pg().phase === 'walk', 45, 30); await a.step(3, 30);
+    await lift(a);
+    const camHeld = a.brain.camera;
+    a.event({ type: 'drag-end', x: 600, y: 700, vx: 0, vy: 0, zone: 'home' });
+    await a.until(() => a.brain.behaviour === 'home', 6, 30);
+    check(a.brain.behaviour === 'home' && a.pg().lastZone === 'home' && a.homes.length === 1 && a.pg().restLeft > 170 && camHeld === 'home',
+      'ROAM drop in the bottom band → today\'s landing, home life, saved home = landing, rest timer', { b: a.brain.behaviour, homes: a.homes.length, rest: a.pg().restLeft, camHeld });
+    const b = pageWorld({ seed: 2 });
+    await b.until(() => b.pg().phase === 'walk', 45, 30); await b.step(3, 30);
+    await lift(b);
+    const x0 = b.anim.position.x;
+    b.event({ type: 'drag-end', x: 600, y: 300, vx: 0, vy: 0, zone: 'page' });
+    await b.step(1 / 30, 30);
+    const camDrop = b.brain.camera;
+    await b.until(() => b.pg().phase === 'walk', 3, 30);
+    const r = b.lastRoam();
+    check(b.brain.behaviour === 'page' && b.pg().phase === 'walk' && r.mode === 'roam' && b.homes.length === 0 && b.pg().drops === 1 && camDrop === 'page' && Math.abs(b.anim.position.x - x0) < 3,
+      'ROAM drop mid-page → lands there and roams on (no home change, camera page from the release)', { b: b.brain.behaviour, homes: b.homes.length, camDrop, dx: b.anim.position.x - x0 });
+    // picked up at home, dropped mid-page → roams from there
+    const c = pageWorld({ seed: 2 });
+    await c.step(5, 30);
+    await lift(c);
+    c.event({ type: 'drag-end', x: 600, y: 300, vx: 0, vy: 0, zone: 'page' });
+    await c.until(() => c.brain.behaviour === 'page', 3, 30);
+    check(c.brain.behaviour === 'page' && c.homes.length === 0, 'ROAM picked up at home, dropped mid-page → roams from there', { b: c.brain.behaviour });
+    // switch off: a page-zone drop is a home drop
+    const d = pageWorld({ seed: 2, pageWalk: false });
+    await d.step(5, 30); await lift(d);
+    d.event({ type: 'drag-end', x: 600, y: 300, vx: 0, vy: 0, zone: 'page' });
+    await d.until(() => d.brain.behaviour === 'home', 6, 30);
+    check(d.brain.behaviour === 'home' && d.homes.length === 1 && d.reqs('roamPage').length === 0, 'ROAM switch off: a page-zone drop lands home as today');
+  }
+  // ---- petting while roaming: stop, purr, walk on 1.5 s after the stroke ends
+  {
+    const w = pageWorld({ seed: 6 });
+    await w.until(() => w.pg().phase === 'walk', 45, 30); await w.step(2, 30);
+    w.petOn(); w.event({ type: 'pet-start', part: 'head' });
+    await w.step(1 / 30, 30);
+    const stop = w.lastRoam();
+    await w.step(2, 30);
+    const petting = w.brain.behaviour === 'pet' && w.brain.camera === 'page' && w.anim.petLog.length > 0;
+    const zPet = w.anim.position.z;
+    w.petOff(); w.event({ type: 'pet-end' });
+    const tEnd = w.t;
+    await w.until(() => w.brain.behaviour === 'page' && w.lastRoam().mode === 'roam' && w.reqs('roamPage').length > 2, 5, 30);
+    const resumeT = w.t - tEnd;
+    check(stop.mode === 'stop' && petting && zPet < -10, 'ROAM pet-start while roaming → roamPage stop, pet in place (camera stays page)', { stop: stop.mode, petting, zPet });
+    check(w.brain.behaviour === 'page' && resumeT >= 1.5 && resumeT <= 3.5, 'ROAM pet ends → walks on 1.5 s later (≤ 3.5 s after the stroke)', { resumeT: +resumeT.toFixed(2) });
+    // a click during the page pet sends it home
+    w.petOn(); w.event({ type: 'pet-start', part: 'head' }); await w.step(1, 30);
+    w.event({ type: 'click', x: 600, y: 300 }); await w.step(1 / 30, 30);
+    check(w.brain.label === 'page-home' && w.lastRoam().mode === 'home', 'ROAM a click during a page pet → home', w.brain.label);
+  }
+  // ---- switch off mid-roam → walks home, never again; switch on at home → 5-10 s
+  {
+    const w = pageWorld({ seed: 8 });
+    await w.until(() => w.pg().phase === 'walk', 45, 30);
+    w.brain.setSettings({ pageWalk: false });
+    await w.step(1 / 30, 30);
+    const home = w.lastRoam().mode === 'home' && w.pg().homeCause === 'switch';
+    await w.until(() => w.brain.behaviour !== 'page', 20, 30);
+    const n0 = w.reqs('roamPage').length;
+    await w.step(600, 30, keepAwake);
+    check(home && w.reqs('roamPage').length === n0 && w.anim.position.z === 0, 'ROAM switch off mid-roam → walks home, no roam in 10 min', { home, n: w.reqs('roamPage').length - n0 });
+    const ts = [];
+    for (let s = 1; s <= 6; s++) {
+      const v = pageWorld({ seed: s, pageWalk: false });
+      await v.step(10, 30);
+      v.brain.setSettings({ pageWalk: true });
+      const t0 = v.t;
+      await v.until(() => v.brain.behaviour === 'page', 20, 30);
+      ts.push(+(v.t - t0).toFixed(2));
+    }
+    check(ts.every((t) => t >= 5 && t <= 10.5), 'ROAM switch on while home and awake → roam in 5-10 s', ts);
+  }
+  // ---- while roaming: prey, hover-rest and the idle timeline are ignored; reduced mid-roam → relocate home
+  {
+    const w = pageWorld({ seed: 10 });
+    await w.until(() => w.pg().phase === 'walk', 45, 30);
+    const n0 = w.anim.requests.length;
+    w.event({ type: 'prey', phase: 'freeze', x: 500, y: 700 }); w.event({ type: 'hover-rest', x: 600, y: 300 });
+    await w.step(90, 30);
+    const kinds = w.anim.requests.slice(n0).map((r) => r[0]);
+    check(w.brain.behaviour === 'page' && kinds.length === 0, 'ROAM prey / hover-rest / idle timeline (loaf at 30 s, sleep) ignored while roaming (90 s)', kinds);
+    w.brain.setReduced(true);
+    const reloc = w.brain.takeRelocate();
+    await w.step(0.5, 30);
+    check(reloc === 'reduced' && w.brain.takeRelocate() === null && w.brain.behaviour !== 'page' && w.brain.camera === 'home' && w.pg().homeCause === 'reduced',
+      'ROAM reduced motion mid-roam → relocate home (once), camera home', { reloc, b: w.brain.behaviour });
+  }
+  // ---- tab return while roaming: < 60 s resume, >= 60 s home (relocate), >= 10 min asleep
+  {
+    const w = pageWorld({ seed: 12 });
+    await w.until(() => w.pg().phase === 'walk', 45, 30);
+    const r30 = w.brain.tabReturn(30);
+    const r90 = w.brain.tabReturn(90);
+    const rel = w.brain.takeRelocate();
+    check(r30 === 'resume' && r90 === 'home' && rel === 'tab' && w.brain.behaviour === 'home' && w.pg().restLeft > 170, 'ROAM tab return: 30 s → resume roaming; 90 s → at home (relocate), rest timer', { r30, r90, rel });
+    const v = pageWorld({ seed: 12 });
+    await v.until(() => v.pg().phase === 'walk', 45, 30);
+    const r700 = v.brain.tabReturn(700);
+    check(r700 === 'sleep' && v.brain.takeRelocate() === 'tab' && v.brain.behaviour === 'sleep', 'ROAM tab return 11.7 min while roaming → home and asleep', r700);
+  }
+  // ---- page field too small mid-roam → walks home; exit while roaming fades (no walk-off); debug request
+  {
+    const w = pageWorld({ seed: 13 });
+    await w.until(() => w.pg().phase === 'walk', 45, 30);
+    w.brain.setWorld(Object.assign({}, w.world, { page: Object.assign({}, BOX, { ok: false }) }));
+    await w.step(1 / 30, 30);
+    check(w.lastRoam().mode === 'home' && w.pg().homeCause === 'resize', 'ROAM roam field too small mid-roam → walks home');
+    const e = pageWorld({ seed: 13 });
+    await e.until(() => e.pg().phase === 'walk', 45, 30);
+    const r = e.brain.exit({ auto: true });
+    check(r === false && e.brain.info().edge.exitPlan.why === 'page', 'ROAM unmount while roaming → fade, no walk-off', e.brain.info().edge.exitPlan);
+    const d = pageWorld({ seed: 13 });
+    await d.step(5, 30);
+    const ok1 = d.brain.request('page', { mode: 'start' });
+    await d.step(1 / 30, 30);
+    const ok2 = d.brain.request('page', { mode: 'home' });
+    await d.step(1 / 30, 30);
+    check(ok1 === true && ok2 === true && d.brain.label === 'page-home', 'ROAM debug request page start / home', { ok1, ok2, l: d.brain.label });
+  }
+  // ---- cross-tab home change while roaming: deferred; the later home walk targets the new spot
+  {
+    const w = pageWorld({ seed: 14 });
+    await w.until(() => w.pg().phase === 'walk', 45, 30);
+    const r = w.brain.adoptHome(90);
+    w.event({ type: 'click', x: 600, y: 300 }); await w.step(1 / 30, 30);
+    check(r === 'deferred' && w.lastRoam().x === 90 && w.brain.behaviour === 'page', 'ROAM adoptHome while roaming → deferred; the home walk goes to the new spot', { r, x: w.lastRoam().x });
+  }
+}
+
+// =====================================================================================================================
+// [HOVER] the continuous hover loop (HOVER-DESIGN §3-4, lead decisions 2-5): the brain on the fake animator, the
+// pointer resting = ctx.over true + one hover-rest. Every check is prefixed "HOVER".
+// =====================================================================================================================
+if (!process.argv.includes('--no-hover')) {
+  const HBOX = { ok: true, x0: 13, x1: 120, z0: -125.7, z1: -18.6, bandZ: -10.6, ky: 5.08 };
+  const loopWorld = (o = {}) => {
+    const w = brainWorld(Object.assign({ dur: { sit: 0.6 } }, o));
+    w.MK.Animator = { HOVER_KINDS: o.kinds || HOVER_KINDS };
+    w.M = w.MK.Brain.HOVER_META;
+    w.gest = (t0 = -1) => w.anim.requests.filter((r) => HOVER_KINDS.includes(r[0]) && r[2] >= t0);
+    w.rest = () => { w.ctx.over = true; w.park(25); w.event({ type: 'hover-rest', x: 600, y: 740 }); };
+    w.leaveNow = () => { w.ctx.over = false; w.park(Infinity); w.event({ type: 'hover-leave', x: 900, y: 740 }); };
+    w.hi = () => w.brain.info().hover;
+    w.ctx.hitNow = () => (w.ctx.over ? 'body' : null);   // [hover2] the pointer is on the kitten while over
+    if (o.page) {
+      const vwCm = 1280 / 9.6;
+      w.world = { vwCm, homeX: o.homeX ?? 60, minX: 11, maxX: vwCm - 11, floorCm: vwCm - 22, pxPerCm: 9.6, homeMin: 21, homeMax: vwCm - 21, page: Object.assign({}, HBOX) };
+      w.brain.setWorld(w.world);
+      w.brain.setSettings({ roam: true, sound: true, pageWalk: true });
+      w.lastRoam = () => { const r = w.reqs('roamPage'); return r.length ? r[r.length - 1][1] : null; };
+      w.pg = () => w.brain.info().page;
+    }
+    return w;
+  };
+  /** [hover2] recency per energy pool: each pick (with the pool the brain says it drew from) is checked against the
+   *  last w = clamp(ceil(0.6 m), 1, m - 2) picks of that pool; bad = the brain claimed the rule held but it did not */
+  const poolAudit = (M, kinds, picks) => {
+    let bad = 0, relaxed = 0, n = 0; const hist = [], ex = [];
+    for (const p of picks) {
+      if (p.pool === 'calm' || p.pool === 'all') {
+        const pool = p.pool === 'calm' ? kinds.filter((k) => M[k][0] === 'C') : kinds;
+        const m = pool.length, win = m >= 3 ? Math.max(1, Math.min(Math.ceil(0.6 * m), m - 2)) : Math.max(0, m - 1);
+        const recent = []; for (let i = hist.length - 1; i >= 0 && recent.length < win; i--) if (pool.includes(hist[i])) recent.push(hist[i]);
+        n++;
+        if (recent.includes(p.k)) { if (p.relax >= 2) relaxed++; else { bad++; if (ex.length < 3) ex.push([p.k, p.pool, p.relax, recent.join(','), hist.slice(-6).join(',')]); } }
+      }
+      hist.push(p.k);
+    }
+    return { n, bad, relaxed, held: n ? 1 - (bad + relaxed) / n : 1, ex };
+  };
+  /** rule audit of a gesture sequence */
+  const audit = (w, seq) => {
+    const M = w.M, n = new Set(w.brain.info ? HOVER_KINDS : []).size;
+    let rep = 0, fam = 0, three = 0, recent = 0;
+    const kinds = [...new Set(seq)];
+    const win = Math.min(Math.ceil(0.6 * (w.nKinds || kinds.length)), (w.nKinds || kinds.length) - 1);
+    for (let i = 1; i < seq.length; i++) {
+      if (seq[i] === seq[i - 1]) rep++;
+      if (M[seq[i]][1] === M[seq[i - 1]][1]) fam++;
+      if (i >= 2 && [seq[i], seq[i - 1], seq[i - 2]].every((k) => M[k][0] === 'L')) three++;
+      if (seq.slice(Math.max(0, i - win), i).includes(seq[i])) recent++;
+    }
+    return { rep, fam, three, recent, n };
+  };
+
+  // ---- home: the pointer rests 240 s → gestures keep coming; bag / family / energy rules; calmer after 120 s
+  {
+    const w = loopWorld({ seed: 7 });
+    w.nKinds = HOVER_KINDS.length;
+    await w.step(1, 30);
+    const t0 = w.t; w.rest();
+    const beats = [], picks = [];
+    let inBeat = -1, maxBeat = 0, left = 0, lastN = 0;
+    await w.step(240, 30, (ww) => {
+      const hh = ww.brain.info().hover;
+      if (hh.n !== lastN && hh.loop) { lastN = hh.n; picks.push({ k: hh.played[hh.played.length - 1], relax: hh.pick.relax, pool: hh.pick.pool, calm: hh.calm }); }
+      const ph = ww.brain.info().hover.phase;
+      if (ph === 'beat' && inBeat < 0) inBeat = ww.t;
+      if (ph !== 'beat' && inBeat >= 0) { beats.push([inBeat - t0, ww.t - inBeat]); maxBeat = Math.max(maxBeat, ww.t - inBeat); inBeat = -1; }
+      if (ww.brain.behaviour !== 'hover' && ww.t > t0 + 0.1) left++;
+    });
+    const g = w.gest(t0);
+    const seq = g.map((r) => r[0]);
+    const a = audit(w, seq);
+    check(seq.length >= 25 && seq[0] === 'dance', 'HOVER rest 240 s: ≥ 25 gestures in a row, the first = dance', { n: seq.length });
+    check(a.rep === 0 && a.fam === 0, 'HOVER no immediate repeat, never the same family twice in a row', { a, seq: seq.join(',') });
+    check(a.three === 0, 'HOVER never 3 lively in a row (a calm one at least every third)', a);
+    // [hover2] lead decision 5: recency per energy pool (adaptive window), was one window over all kinds
+    const pa = poolAudit(w.M, HOME_LOOP_KINDS, picks);
+    check(pa.bad === 0 && pa.held >= 0.995, 'HOVER a kind comes back only after most of its pool played (adaptive window per energy pool)', pa);
+    const N = HOME_LOOP_KINDS.length, first = seq.slice(0, Math.ceil(1.6 * N));
+    const miss = HOME_LOOP_KINDS.filter((k) => !first.includes(k));
+    check(seq.length >= 1.6 * N && miss.length === 0, 'HOVER bag coverage: every supported kind within the first 1.6 n draws', { miss, n: seq.length });
+    check(left === 0 && !w.reqs('loaf', t0).length && !w.reqs('sleep', t0).length && !w.reqs('roamTo', t0).length && !w.reqs('wander', t0).length,
+      'HOVER the loop owns the time: behaviour hover all along, no loaf / sleep / roam / wander', { left });
+    const early = beats.filter((b) => b[0] < 115), late = beats.filter((b) => b[0] > 125);
+    // [hover2] lead decision 5: beats 0.6-1.6 s (+ the 1.8-2.4 s look beat), calm phase 1.0-1.6 s (was 0.5-1.5 / 1.0-2.2 s)
+    const isLook = (b) => b[1] >= 1.8 - 0.04 && b[1] <= 2.4 + 0.04;
+    check(early.length > 10 && early.every((b) => (b[1] >= 0.6 - 0.04 && b[1] <= 1.6 + 0.04) || isLook(b)), 'HOVER beats 0.6-1.6 s (or a 1.8-2.4 s look beat) before the calm phase', early.map((b) => +b[1].toFixed(2)));
+    const mean = (x) => x.reduce((s, b) => s + b[1], 0) / Math.max(1, x.length);
+    check(late.length > 5 && late.every((b) => (b[1] >= 1.0 - 0.04 && b[1] <= 1.6 + 0.04) || isLook(b)) && mean(late) > mean(early), 'HOVER calm phase after 120 s: beats 1.0-1.6 s (longer on average)', { early: mean(early), late: mean(late) });
+    const after = g.filter((r) => r[2] - t0 > 120).map((r) => r[0]), before = g.filter((r) => r[2] - t0 <= 120).map((r) => r[0]);
+    const calmShare = (x) => x.filter((k) => w.M[k][0] === 'C').length / Math.max(1, x.length);
+    check(after.length >= 8 && calmShare(after) >= 0.7 && calmShare(after) > calmShare(before), 'HOVER calm phase: ≥ 70 % calm gestures after 120 s (and calmer than before)', { before: calmShare(before), after: calmShare(after), n: after.length });
+    check(w.hi().calm === true && w.hi().loop === true && w.hi().visitT > 239 && w.hi().n === seq.length && w.hi().played.length === Math.min(64, seq.length),
+      'HOVER info().hover: loop, calm, visitT, n, played', { calm: w.hi().calm, n: w.hi().n, v: w.hi().visitT });
+    // gesture opts: own seeds (lrng), homeX = the rest spot, the look at the cursor
+    const op = g.map((r) => r[1]);
+    check(op.every((o) => o.seed > 0 && Math.abs(o.homeX - 60) < 1e-9 && Array.isArray(o.look)), 'HOVER gesture opts { seed, homeX: rest spot, look }', op[0]);
+    // no gap over 2.5 s between the end of one gesture and the next request (fake: per-kind durations)
+    let gap = 0; const D = { ...{ wave: 3.0 } };
+    for (let i = 1; i < g.length; i++) { const lbls = w.labels.filter((l) => l[0] > g[i - 1][2] && l[0] < g[i][2] && l[1] === 'hover-beat'); if (!lbls.length) gap = Math.max(gap, 99); }
+    check(maxBeat <= 2.45 && gap === 0, 'HOVER every two gestures are separated by one beat ≤ 2.4 s (no gap; [hover2] was 2.2 s)', { maxBeat, gap });
+  }
+  // ---- today's 10 kinds only (the packs not ready yet): the loop works with them
+  {
+    const w = loopWorld({ seed: 3, kinds: OLD_HOVER_KINDS });
+    w.nKinds = 10;   // roll listed, unsupported
+    w.anim.supportSet.delete('roll');
+    await w.step(1, 30); const t0 = w.t; w.rest(); await w.step(120, 30);
+    const seq = w.gest(t0).map((r) => r[0]);
+    const a = audit(w, seq);
+    check(seq.length >= 25 && !seq.includes('roll') && a.rep === 0 && a.three === 0 && a.fam <= 1, 'HOVER 2.1.1 kinds only: ≥ 25 gestures, no repeat, never 3 lively, families alternate', { a, seq: seq.join(',') });
+    check(new Set(seq).size === 10, 'HOVER 2.1.1 kinds only: all 10 supported kinds play (slowBlink included)', [...new Set(seq)]);
+  }
+  // ---- greetings: 8 visits → each opens lively + greet-eligible, never the previous visit's greeting
+  {
+    const w = loopWorld({ seed: 11, roam: false });
+    await w.step(1, 30);
+    const firsts = [];
+    for (let i = 0; i < 8; i++) {
+      const t0 = w.t; w.rest(); await w.step(7, 30); w.leaveNow(); await w.step(8, 30);
+      const g = w.gest(t0); if (g.length) firsts.push(g[0][0]);
+    }
+    let same = 0; for (let i = 1; i < firsts.length; i++) if (firsts[i] === firsts[i - 1]) same++;
+    check(firsts.length === 8 && firsts[0] === 'dance' && firsts.every((k) => w.M[k][0] === 'L' && w.M[k][2] === 1) && same === 0,
+      'HOVER every fresh visit opens with a lively greeting (first = dance), not the last visit\'s', firsts);
+  }
+  // ---- leave mid-gesture (> 1 s left): no new gesture, wrapped up with a sit at once, home ≤ 1 s later
+  {
+    const w = loopWorld({ seed: 5 });
+    await w.step(1, 30); w.rest();
+    await w.until(() => w.hi().n === 3 && w.hi().phase === 'gesture', 30, 30);
+    await w.step(0.4, 30);
+    const k = w.hi().action, t0 = w.t;
+    w.leaveNow(); await w.step(1 / 30, 30);
+    const sit = firstReq(w, 'sit', t0);
+    await w.until(() => w.brain.behaviour === 'home', 3, 30);
+    const tHome = w.t - t0;
+    await w.step(10, 30);
+    check(sit !== undefined && sit - t0 <= 1 / 30 + 1e-6 && tHome <= 1.0 + 0.05 && w.gest(t0).length === 0 && !w.hi().loop,
+      'HOVER leave mid-gesture (> 1 s left): sit wrap-up at once, home ≤ 1 s, no new gesture', { k, sit: sit - t0, tHome });
+  }
+  // ---- leave near the end of a gesture (≤ 1 s left): it finishes, then home; no sit cut, no new gesture
+  {
+    const w = loopWorld({ seed: 5, kinds: OLD_HOVER_KINDS, hoverDur: 4.0 });
+    await w.step(1, 30); const t1 = w.t; w.rest();
+    await w.step(3.6, 30);   // the dance (durMax 4.5) has 0.9 s left
+    const t0 = w.t; w.leaveNow(); await w.step(0.2, 30);
+    const cut = firstReq(w, 'sit', t0);
+    await w.until(() => w.brain.behaviour === 'home', 3, 30);
+    const tHome = w.t - t0;
+    await w.step(8, 30);
+    check(cut === undefined && tHome >= 0.35 && tHome <= 0.5 && w.gest(t1).length === 1, 'HOVER leave with ≤ 1 s left: the gesture finishes, then home; no new gesture', { cut, tHome });
+  }
+  // ---- leave during a beat: ends at once, no new gesture
+  {
+    const w = loopWorld({ seed: 9 });
+    await w.step(1, 30); w.rest();
+    await w.until(() => w.hi().phase === 'beat', 20, 30);
+    const t0 = w.t; w.leaveNow(); await w.step(1 / 30, 30);
+    const b = w.brain.behaviour; await w.step(8, 30);
+    check(b === 'home' && w.gest(t0).length === 0, 'HOVER leave during a beat: home at once, no new gesture', b);
+  }
+  // ---- pointer gone without a hover-leave (click disarm, blur): no new gesture after the running one
+  {
+    const w = loopWorld({ seed: 9 });
+    await w.step(1, 30); w.rest();
+    await w.until(() => w.hi().n === 2 && w.hi().phase === 'gesture', 20, 30);
+    const t0 = w.t; w.ctx.over = false; await w.step(10, 30);
+    check(w.gest(t0).length === 0 && w.brain.behaviour === 'home', 'HOVER over false (no leave event): the gesture ends, no new one');
+  }
+  // ---- a fresh hover-rest during the wrap-up: a new visit right after it (with a greeting)
+  {
+    const w = loopWorld({ seed: 21 });
+    await w.step(1, 30); w.rest();
+    await w.until(() => w.hi().n === 2 && w.hi().phase === 'gesture', 20, 30); await w.step(0.3, 30);
+    w.leaveNow(); await w.step(0.2, 30); const t0 = w.t;
+    w.rest(); await w.step(3, 30);
+    const g = w.gest(t0);
+    check(g.length >= 1 && w.M[g[0][0]][2] === 1 && w.hi().loop && w.hi().visits === 2, 'HOVER back during the wrap-up: a new visit opens with a greeting', g.map((r) => r[0]));
+  }
+  // ---- pet mid-loop: pet wins at once (sit), no gestures meanwhile; the pointer stays → resumes after 1.5 s, calm
+  {
+    const w = loopWorld({ seed: 13 });
+    await w.step(1, 30); w.rest();
+    await w.until(() => w.hi().n === 3 && w.hi().phase === 'gesture', 30, 30); await w.step(0.3, 30);
+    const t0 = w.t;
+    w.petOn(); w.event({ type: 'pet-start', part: 'head' }); await w.step(1 / 30, 30);
+    const sit = firstReq(w, 'sit', t0), b0 = w.brain.behaviour;
+    await w.step(4, 30);
+    const during = w.gest(t0).length;
+    w.petOff(); w.event({ type: 'pet-end' }); const tEnd = w.t;
+    await w.until(() => w.gest(t0).length > 0, 8, 30);
+    const g1 = w.gest(t0)[0];
+    await w.step(20, 30);
+    check(b0 === 'pet' && sit !== undefined && sit - t0 <= 1 / 30 + 1e-6 && during === 0, 'HOVER pet mid-loop: pet at once (cut to the sit), no gesture while petted', { b0, during });
+    check(g1 && g1[2] - tEnd >= 1.5 && g1[2] - tEnd <= 1.8 + 1.5 + 0.1 && w.M[g1[0]][0] === 'C' && w.gest(t0).length >= 4 && w.hi().loop,
+      'HOVER pet ends, pointer still resting → the loop resumes ≥ 1.5 s later with a calm kind and goes on', { dt: g1 && g1[2] - tEnd, k: g1 && g1[0], n: w.gest(t0).length });
+    // pet, then the pointer leaves → no resume
+    w.petOn(); w.event({ type: 'pet-start', part: 'head' }); await w.step(2, 30);
+    w.petOff(); w.event({ type: 'pet-end' }); w.leaveNow(); const t1 = w.t; await w.step(10, 30);
+    check(w.gest(t1).length === 0 && w.brain.behaviour === 'home' && !w.hi().loop, 'HOVER pet, then the pointer leaves → no resume, home');
+  }
+  // ---- click mid-loop → wander (today's click), the loop ends; drag mid-loop → carry
+  {
+    const w = loopWorld({ seed: 17 });
+    await w.step(1, 30); w.rest();
+    await w.until(() => w.hi().n === 2 && w.hi().phase === 'gesture', 20, 30);
+    const t0 = w.t; w.ctx.over = false; w.event({ type: 'click', n: 1 }); await w.step(1 / 30, 30);
+    const wd = firstReq(w, 'wander', t0);
+    await w.step(12, 30);
+    check(wd !== undefined && wd - t0 <= 1 / 30 + 1e-6 && w.gest(t0).length === 0 && !w.hi().loop, 'HOVER click mid-loop → wander at once, the loop ends', { wd });
+    const v = loopWorld({ seed: 17 });
+    await v.step(1, 30); v.rest();
+    await v.until(() => v.hi().phase === 'beat', 20, 30);
+    const t1 = v.t; v.event({ type: 'drag-start' }); await v.step(1 / 30, 30);
+    const pk = firstReq(v, 'pickup', t1), b = v.brain.behaviour, lp = v.hi().loop;
+    v.event({ type: 'drag-end', vx: 0, vy: 0 }); v.ctx.over = false; await v.step(8, 30);
+    check(pk !== undefined && b === 'carry' && !lp && v.gest(t1).length === 0, 'HOVER drag mid-loop → carry at once, the loop ends', { b, lp });
+  }
+  // ---- reduced motion: calm, reduced-ok kinds only; the loop goes on
+  {
+    const w = loopWorld({ seed: 19, reduced: true });
+    await w.step(1, 30); const t0 = w.t; w.rest(); await w.step(90, 30);
+    const seq = w.gest(t0).map((r) => r[0]);
+    let rep = 0, fam = 0; for (let i = 1; i < seq.length; i++) { if (seq[i] === seq[i - 1]) rep++; if (w.M[seq[i]][1] === w.M[seq[i - 1]][1]) fam++; }
+    check(seq.length >= 15 && seq.every((k) => w.M[k][0] === 'C' && w.M[k][3] === 1) && rep === 0 && fam === 0, 'HOVER reduced: calm reduced-ok kinds only, ≥ 15 in 90 s, no repeat / family repeat', seq.join(','));
+  }
+  // ---- no RNG drift without hover: the 2.1.1 brain and this one give the same requests / labels / vocals (clicks,
+  //      pet, drag, idle life, sleep; and page roaming with pageWalk on). The 2.1.1 brain is a local snapshot under
+  //      artifacts/ (not shipped, not in git); without it the two checks are skipped, not failed.
+  if (!existsSync(path.join(ROOT, 'artifacts/hover/_snapshots/base-2.1.1/extension/app/brain.js'))) {
+    console.log('  skip  HOVER no hover input vs 2.1.1 (no snapshot at artifacts/hover/_snapshots/base-2.1.1)');
+  } else {
+    const OLD = 'artifacts/hover/_snapshots/base-2.1.1/extension/app/brain.js';
+    const script = (ww) => {
+      const f = Math.round(ww.t * 30);
+      if (f === 1500) ww.event({ type: 'click', n: 1, x: 600, y: 740 });
+      if (f === 2400) { ww.petOn(); ww.event({ type: 'pet-start', part: 'head' }); }
+      if (f === 2490) { ww.petOff(); ww.event({ type: 'pet-end' }); }
+      if (f === 3300) ww.event({ type: 'drag-start' });
+      if (f === 3330) ww.event({ type: 'drag-end', vx: 0, vy: 0 });
+      if (f === 4200) ww.nearMove(120); if (f === 4203) ww.park(Infinity);
+    };
+    const run = async (brainFile, page) => {
+      const w = brainWorld({ seed: 23, brainFile });
+      if (page) { const vwCm = 1280 / 9.6; w.brain.setWorld({ vwCm, homeX: 60, minX: 11, maxX: vwCm - 11, floorCm: vwCm - 22, pxPerCm: 9.6, homeMin: 21, homeMax: vwCm - 21, page: Object.assign({}, HBOX) }); w.brain.setSettings({ roam: true, sound: true, pageWalk: true }); }
+      await w.step(page ? 300 : 420, 30, script);
+      return JSON.stringify([w.anim.requests.map((r) => [r[0], +r[2].toFixed(4), r[1] && r[1].seed]), w.labels.map((l) => [+l[0].toFixed(4), l[1]]), w.vocals]);
+    };
+    const firstDiff = (x, y) => { const X = JSON.parse(x), Y = JSON.parse(y); for (let j = 0; j < 3; j++) for (let i = 0; i < Math.max(X[j].length, Y[j].length); i++) if (JSON.stringify(X[j][i]) !== JSON.stringify(Y[j][i])) return [j, i, X[j][i], Y[j][i], X[j][i - 1]]; return null; };
+    const a1 = await run(OLD, false), b1 = await run(undefined, false), a2 = await run(OLD, true), b2 = await run(undefined, true);
+    check(a1 === b1 && a1.length > 900, 'HOVER no hover input: identical requests / labels / vocals to 2.1.1 (home, 420 s)', { n: a1.length, d: firstDiff(a1, b1) });
+    check(a2 === b2 && a2.includes('roamPage'), 'HOVER no hover input: identical to 2.1.1 with page roaming (300 s)', { n: a2.length });
+  }
+  // ---- page play: stop ≤ 0.5 s, face + sit in place, loop under the page camera, walk on 1.5 s after the leave
+  {
+    const w = loopWorld({ seed: 6, page: true });
+    await w.until(() => w.pg().phase === 'walk', 45, 30); await w.step(3, 30);
+    const p0 = w.anim.position, t0 = w.t; w.rest(); await w.step(1 / 30, 30);
+    const stop = w.lastRoam();
+    await w.step(0.5, 30);
+    const p1 = w.anim.position, moved = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+    await w.step(1.5, 30);
+    const seqReq = w.reqAfter(t0).slice(0, 4);
+    await w.step(25, 30);
+    const g = w.gest(t0).slice(1);   // (the slowBlink prelude: face + sit)
+    const p2 = w.anim.position;
+    check(stop && stop.mode === 'stop' && moved <= 12 * 0.5 + 0.1 && w.pg().phase === 'play' && w.brain.label === 'page-play' || w.brain.label === 'page-play',
+      'HOVER page: hover-rest on the roaming kitten → roamPage stop at once, stopped ≤ 0.5 s, phase/label play', { stop: stop && stop.mode, moved, l: w.brain.label });
+    check(seqReq[0] === 'roamPage' && seqReq[1] === 'slowBlink' && w.reqs('walkTo', t0).length === 0, 'HOVER page: stop → face the viewer and sit (slowBlink prelude: the core face-and-sit) → loop', seqReq);
+    check(g.length >= 5 && w.brain.camera === 'page' && w.brain.behaviour === 'page' && Math.abs(p2.z - p1.z) < 0.5 && g.every((r) => Math.abs(r[1].homeX - p1.x) < 0.5),
+      'HOVER page: the loop plays in place (≥ 5 gestures in 25 s, camera page, same x/z, homeX = the spot)', { n: g.length, cam: w.brain.camera, z: [p1.z, p2.z] });
+    check(w.hi().onPage === true && w.pg().plays === 1 && w.M[g[0][0]][2] === 1, 'HOVER page: info().hover.onPage; the first gesture is a greeting', g[0][0]);
+    // leave → finish / wrap, then walk on 1.5 s after
+    await w.until(() => w.hi().phase === 'gesture', 10, 30); await w.step(0.3, 30);
+    const tl = w.t; w.leaveNow();
+    await w.until(() => !w.hi().loop, 8, 30);
+    const tEnd = w.t;
+    await w.until(() => w.lastRoam().mode === 'roam' && w.reqs('roamPage', tl).length > 0, 6, 30);
+    const tRoam = w.t;
+    await w.step(5, 30);
+    check(tEnd - tl <= 1.1 && Math.abs(tRoam - tEnd - 1.5) <= 2 / 30 + 1e-6 && w.gest(tl + 0.01).length === 0 && w.brain.label !== 'page-play',
+      'HOVER page: leave → wrap ≤ 1 s, walks on 1.5 s after it, no new gesture', { wrap: tEnd - tl, resume: tRoam - tEnd });
+  }
+  // ---- page play: click → home; drag → carry; stroke → pet, then back to play (pointer stays) or walk on
+  {
+    const mk = async (seed) => { const w = loopWorld({ seed, page: true }); await w.until(() => w.pg().phase === 'walk', 45, 30); await w.step(2, 30); w.rest(); await w.until(() => w.hi().n >= 2 && w.hi().phase === 'gesture', 20, 30); return w; };
+    let w = await mk(8); let t0 = w.t;
+    w.ctx.over = false; w.event({ type: 'click', n: 1, x: 600, y: 300 }); await w.step(1 / 30, 30);
+    check(w.brain.label === 'page-home' && w.lastRoam().mode === 'home' && !w.hi().loop, 'HOVER page play × click → home', w.brain.label);
+    await w.step(6, 30); check(w.gest(t0 + 0.01).length === 0, 'HOVER page play × click: no gesture after');
+    w = await mk(8); t0 = w.t;
+    w.event({ type: 'drag-start' }); await w.step(1 / 30, 30);
+    check(w.brain.behaviour === 'carry' && firstReq(w, 'pickup', t0) !== undefined && !w.hi().loop, 'HOVER page play × drag → carry', w.brain.behaviour);
+    w = await mk(8); t0 = w.t;
+    w.petOn(); w.event({ type: 'pet-start', part: 'head' }); await w.step(1 / 30, 30);
+    const b = w.brain.behaviour, cam = w.brain.camera, ph = w.pg().phase, sit = firstReq(w, 'sit', t0), stop = w.reqs('roamPage', t0).length;
+    await w.step(3, 30);
+    w.petOff(); w.event({ type: 'pet-end' }); const te = w.t;
+    await w.until(() => w.gest(t0).length > 0, 8, 30);
+    const g1 = w.gest(t0)[0];
+    check(b === 'pet' && cam === 'page' && ph === 'pet' && sit !== undefined && stop === 0, 'HOVER page play × stroke → pet in the sit (no roamPage stop), camera page', { b, cam, ph, stop });
+    check(g1 && g1[2] - te >= 1.5 && w.M[g1[0]][0] === 'C' && w.brain.label === 'page-play' || (g1 && w.pg().phase === 'play'), 'HOVER page pet ends, pointer stays → back to play, calm kind after 1.5 s', { dt: g1 && g1[2] - te, k: g1 && g1[0] });
+    w.petOn(); w.event({ type: 'pet-start', part: 'head' }); await w.step(2, 30);
+    w.petOff(); w.event({ type: 'pet-end' }); w.leaveNow(); const tl = w.t;
+    await w.until(() => w.reqs('roamPage', tl).some((r) => r[1].mode === 'roam'), 6, 30);
+    const dtw = w.t - tl;
+    check(w.brain.behaviour === 'page' && w.pg().phase === 'walk' && dtw >= 1.5 && dtw <= 3.5 && w.gest(tl + 0.01).length === 0, 'HOVER page pet ends, pointer gone → walks on 1.5 s later', { dtw });
+  }
+  // ---- page: a hover-rest with no pointer on it (over false) and in the 'out' phase is ignored
+  {
+    const w = loopWorld({ seed: 4, page: true });
+    await w.until(() => w.pg().phase === 'out', 45, 30);
+    w.ctx.over = true; w.event({ type: 'hover-rest' }); await w.step(1 / 30, 30);
+    const ph = w.pg().phase;
+    await w.until(() => w.pg().phase === 'walk', 10, 30);
+    w.ctx.over = false; w.event({ type: 'hover-rest' }); await w.step(2, 30);
+    check(ph === 'out' && w.pg().phase === 'walk' && w.gest().length === 0, 'HOVER page: hover-rest while leaving home (out) or with no pointer on it → ignored', ph);
+  }
+  // ---- page play under reduced motion mid-loop → relocated home, the loop ends
+  {
+    const w = loopWorld({ seed: 6, page: true });
+    await w.until(() => w.pg().phase === 'walk', 45, 30); await w.step(1, 30); w.rest();
+    await w.until(() => w.hi().n >= 1, 5, 30);
+    w.brain.setReduced(true); await w.step(1 / 30, 30);
+    check(w.brain.behaviour !== 'page' && !w.hi().loop && w.brain.takeRelocate() === 'reduced', 'HOVER page play × reduced on → relocate home, loop ends', w.brain.behaviour);
+  }
+  // ===================================================================================================================
+  // [hover2] the polish round's loop rules (POLISH-DESIGN §C, §D4; lead decisions 2, 3, 5, 6, 7). Prefix "HOVER2".
+  // ===================================================================================================================
+  const H2 = { lookMin: 1.8, lookMax: 2.4, eps: 0.04 };
+  /** one long session: visits of `visits` s (normal phase), then one of `calmS` s (calm phase); picks with rule state,
+   *  beats (length, kind, after which trick, calm), gaps (trick end → next trick start) */
+  const longRun = async (o) => {
+    const w = loopWorld(Object.assign({ hoverDur: 0.5, kinds: HOVER_KINDS }, o));
+    const picks = [], beats = [], gaps = [];
+    let lastN = 0, lastTotal = 0, endT = -1, inBeat = null;
+    const each = (ww) => {
+      const h = ww.brain.info().hover;
+      if (h.loop && h.total !== lastTotal) {
+        lastTotal = h.total;
+        picks.push({ k: h.played[h.played.length - 1], relax: h.pick.relax, pool: h.pick.pool, win: h.pick.win, calm: h.calm, vis: h.vis, t: ww.t, v: h.visits });
+        if (endT >= 0) gaps.push(ww.t - endT);
+        endT = -1;
+      }
+      if (h.loop && h.phase === 'beat' && !inBeat) { inBeat = { t: ww.t, kind: h.beatKind, len: h.beat, calm: h.calm, v: h.visits, after: picks.length ? picks[picks.length - 1].k : null }; if (endT < 0) endT = ww.t; }
+      if (inBeat && h.phase !== 'beat') { inBeat.dur = ww.t - inBeat.t; beats.push(inBeat); inBeat = null; }
+      lastN = h.n;
+    };
+    for (let v = 0; v < (o.nVisits || 0); v++) {
+      await w.step(0.5, 30); w.rest(); await w.step(o.visitS, 30, each); each(w); w.leaveNow(); await w.until(() => !w.hi().loop, 3, 30); endT = -1; inBeat = null;
+      await w.step(1, 30);
+    }
+    if (o.calmS) { await w.step(0.5, 30); w.rest(); await w.step(o.calmS, 30, each); }
+    return { w, picks, beats, gaps };
+  };
+  /** independent audit of the visual-family / family / energy / repeat rules over a pick list */
+  const visAudit = (M, picks) => {
+    let rep = 0, fam = 0, pawFace = 0, up = 0, three = 0, relaxedFam = 0;
+    for (let i = 1; i < picks.length; i++) {
+      const a = picks[i].k, b = picks[i - 1].k, c = i >= 2 ? picks[i - 2].k : null;
+      if (a === b) rep++;
+      const relaxed = picks[i].relax >= 4;
+      if (M[a][1] === M[b][1]) { if (relaxed) relaxedFam++; else fam++; }
+      if ((M[a][5] & 1) && (M[b][5] & 1)) { if (relaxed) relaxedFam++; else pawFace++; }
+      if ((M[a][5] & 2) && (((M[b][5] | (c ? M[c][5] : 0)) & 2))) { if (relaxed) relaxedFam++; else up++; }
+      if (c && picks[i].v === picks[i - 2].v && [a, b, c].every((k) => M[k][0] === 'L') && picks[i].relax < 5) three++;   // (per visit, as 2.2.0)
+    }
+    return { n: picks.length, rep, fam, pawFace, up, three, relaxedFam };
+  };
+  // ---- 3000+ picks over 5 seeds: normal-phase visits + a long calm-phase visit
+  {
+    const all = { picks: [], beats: [], gaps: [] };
+    const perSeed = [], spacing = { normal: [], calm: [] };
+    const va = { n: 0, rep: 0, fam: 0, pawFace: 0, up: 0, three: 0, relaxedFam: 0 };
+    let M = null, w0 = null;
+    for (const seed of [31, 32, 33, 34, 35]) {
+      const r = await longRun({ seed, nVisits: 5, visitS: 110, calmS: 640 });
+      M = r.w.M; w0 = r.w;
+      perSeed.push(poolAudit(M, HOME_LOOP_KINDS, r.picks));
+      const a = visAudit(M, r.picks); for (const key of Object.keys(va)) va[key] += a[key];
+      // tricks between two look beats of one visit (the first one counted from the visit start)
+      const ev = r.picks.map((p) => ['p', p.t, p.v, p.calm]).concat(r.beats.filter((b) => b.kind === 'look').map((b) => ['l', b.t, b.v, b.calm])).sort((x, y) => x[1] - y[1]);
+      let cnt = 0, vis = -1;
+      for (const e of ev) {
+        if (e[2] !== vis) { vis = e[2]; cnt = 0; }
+        if (e[0] === 'p') { cnt++; continue; }
+        (e[3] ? spacing.calm : spacing.normal).push(cnt); cnt = 0;
+      }
+      all.picks.push(...r.picks); all.beats.push(...r.beats); all.gaps.push(...r.gaps);
+    }
+    const P = all.picks;
+    const calmPicks = P.filter((p) => p.calm);
+    check(P.length >= 3000 && calmPicks.length >= 1000, 'HOVER2 3000+ picks over 5 seeds (1000+ in the calm phase)', { n: P.length, calm: calmPicks.length });
+    check(va.rep === 0, 'HOVER2 never the same trick twice in a row (absolute) over 3000+ picks', va);
+    check(va.fam === 0 && va.pawFace === 0 && va.up === 0 && va.relaxedFam <= Math.ceil(0.002 * P.length),
+      'HOVER2 never the same family / never a paw-at-the-face after one / ≥ 2 other tricks between up tricks (rules held, relax ≤ 0.2 %)', va);
+    check(va.three === 0, 'HOVER2 never 3 lively in a row', va);
+    // recency per pool, normal and calm phase separately (each run's history is continuous: per seed)
+    const bad = perSeed.reduce((s, a) => s + a.bad, 0), relaxed = perSeed.reduce((s, a) => s + a.relaxed, 0), n = perSeed.reduce((s, a) => s + a.n, 0);
+    check(bad === 0 && 1 - relaxed / n >= 0.995, 'HOVER2 recency per pool held ≥ 99.5 % over 3000+ picks (calm phase included)', { n, bad, relaxed, perSeed });
+    const calmRecent = (() => {   // the calm phase alone: calm picks vs the calm pool's window
+      let held = 0, tot = 0;
+      for (const s of [0]) void s;
+      for (let i = 0; i < P.length; i++) {
+        const p = P[i]; if (!p.calm || p.pool !== 'calm') continue;
+        tot++; if (p.relax < 2) held++;
+      }
+      return { tot, held, share: tot ? held / tot : 1 };
+    })();
+    check(calmRecent.tot >= 500 && calmRecent.share >= 0.995, 'HOVER2 calm phase: the calm pool\'s recency window holds (≥ 99.5 %)', calmRecent);
+    const winC = P.filter((p) => p.pool === 'calm').map((p) => p.win), calmN = HOVER_KINDS.filter((k) => M[k][0] === 'C').length;
+    check(winC.length && winC.every((x) => x === Math.max(1, Math.min(Math.ceil(0.6 * calmN), calmN - 2))), 'HOVER2 info().hover.pick: calm pool window = clamp(ceil(0.6 m), 1, m - 2)', { calmN, win: [...new Set(winC)] });
+    // beats
+    const normal = all.beats.filter((b) => !b.calm && b.kind === 'beat' && b.after), calm = all.beats.filter((b) => b.calm && b.kind === 'beat'), looks = all.beats.filter((b) => b.kind === 'look');
+    const inR = (x, a, b) => x >= a - H2.eps && x <= b + H2.eps;
+    const lv = normal.filter((b) => M[b.after][0] === 'L'), cm = normal.filter((b) => M[b.after][0] === 'C');
+    check(lv.length > 200 && lv.every((b) => inR(b.dur, 0.9, 1.6)), 'HOVER2 beat after a lively trick 0.9-1.6 s', { n: lv.length, min: Math.min(...lv.map((b) => b.dur)), max: Math.max(...lv.map((b) => b.dur)) });
+    check(cm.length > 200 && cm.every((b) => inR(b.dur, 0.6, 1.2)), 'HOVER2 beat after a calm trick 0.6-1.2 s', { n: cm.length, min: Math.min(...cm.map((b) => b.dur)), max: Math.max(...cm.map((b) => b.dur)) });
+    check(calm.length > 300 && calm.every((b) => inR(b.dur, 1.0, 1.6)), 'HOVER2 calm phase beats 1.0-1.6 s', { n: calm.length, min: Math.min(...calm.map((b) => b.dur)), max: Math.max(...calm.map((b) => b.dur)) });
+    check(looks.length > 100 && looks.every((b) => inR(b.dur, H2.lookMin, H2.lookMax)), 'HOVER2 "just looking at you" beats 1.8-2.4 s', { n: looks.length });
+    // a look beat every 5-7 tricks (calm phase 4-5; the one right after the switch to the calm phase may still be 5-7)
+    const nOk = spacing.normal.filter((c) => c >= 5 && c <= 7).length / Math.max(1, spacing.normal.length);
+    const cOk = spacing.calm.filter((c) => c >= 4 && c <= 5).length / Math.max(1, spacing.calm.length);
+    check(spacing.normal.length >= 20 && nOk >= 0.95 && spacing.calm.length >= 50 && cOk >= 0.97, 'HOVER2 a look beat every 5-7 tricks (calm phase every 4-5)', { normal: [...new Set(spacing.normal)], calm: [...new Set(spacing.calm)], nOk, cOk });
+    const cues = w0.anim.cues;
+    check(cues.length > 20 && cues.every((c) => c[0] === 'look' && (c[1] === 1 || c[1] === -1)), 'HOVER2 a look beat starts anim.lifeCue(\'look\', side)', cues.slice(0, 3));
+    const gapMax = Math.max(...all.gaps);
+    check(gapMax <= 2.5, 'HOVER2 no gap over 2.5 s between two tricks', { gapMax });
+  }
+  // ---- reduced motion: calm reduced-ok only, beats 1.0-2.0 s, look beats every 4-6 with the slow-blink cue only
+  {
+    const r = await longRun({ seed: 41, reduced: true, nVisits: 0, calmS: 400, hoverDur: 1.0 });
+    const M = r.w.M, P = r.picks;
+    const notOk = P.filter((p) => M[p.k][0] !== 'C' || !M[p.k][3]);
+    check(P.length >= 80 && notOk.length === 0 && visAudit(M, P).rep === 0, 'HOVER2 reduced: calm reduced-ok tricks only, never twice in a row', { n: P.length, notOk: notOk.map((p) => p.k) });
+    const nb = r.beats.filter((b) => b.kind === 'beat'), lb = r.beats.filter((b) => b.kind === 'look');
+    check(nb.length > 40 && nb.every((b) => b.dur >= 1.0 - H2.eps && b.dur <= 2.0 + H2.eps), 'HOVER2 reduced: beats 1.0-2.0 s', { min: Math.min(...nb.map((b) => b.dur)), max: Math.max(...nb.map((b) => b.dur)) });
+    check(lb.length >= 8 && r.w.anim.cues.length >= lb.length && r.w.anim.cues.length <= lb.length + 1 && r.w.anim.cues.every((c) => c[0] === 'slowBlink'), 'HOVER2 reduced: look beats with the slow-blink cue only (no tail / ear flick)', { looks: lb.length, cues: [...new Set(r.w.anim.cues.map((c) => c[0]))] });
+  }
+  // ---- gaze at the REAL eye height (anim.eyeWorld), standing tricks too; fallback without it
+  {
+    const minY = (ey, ez, look, pitch) => ey + Math.max(6, look[2] - ez) * Math.tan((pitch - 5) * Math.PI / 180);
+    const w = loopWorld({ seed: 43 });
+    await w.step(1, 30); w.rest(); w.park(25);
+    w.ctx.cursor = [60, 4, 18];   // a pointer resting low on the chest
+    await w.until(() => w.hi().phase === 'beat', 10, 30); await w.step(0.2, 30);
+    const l1 = w.anim.look, m1 = minY(8.6, 3, l1, 10);
+    w.anim.eyeY = 13.2; await w.step(2 / 30, 30);   // a standing trick: the eyes are higher
+    const l2 = w.anim.look, m2 = minY(13.2, 3, l2, 10);
+    check(Math.abs(l1[1] - m1) < 1e-6 && Math.abs(l2[1] - m2) < 1e-6 && l2[1] > l1[1] + 4, 'HOVER2 gaze: the eye-contact line starts at anim.eyeWorld (sit 8.6, standing 13.2)', { l1, l2, m1, m2 });
+    const v = loopWorld({ seed: 43, noHover2: true });
+    await v.step(1, 30); v.rest(); v.park(25); v.ctx.cursor = [60, 4, 18];
+    await v.until(() => v.hi().phase === 'beat', 10, 30); await v.step(0.2, 30);
+    const l3 = v.anim.look;
+    check(Math.abs(l3[1] - minY(8.4, 0, l3, 10)) < 1e-6 && v.gest().length >= 1, 'HOVER2 gaze fallback without eyeWorld: the 2.2.0 eye height 8.4 at the root (the loop runs)', l3);
+  }
+  // ---- home hello: eye contact as the pointer comes to rest (before the 0.45 s rest), not while it moves
+  {
+    const w = loopWorld({ seed: 44, roam: false });
+    await w.step(2, 30);
+    w.ctx.over = true; w.park(25); w.ctx.cursor = [60, 4, 18]; w.nearMove(25); w.ctx.cursor = [60, 4, 18]; w.event({ type: 'hover-enter', x: 600, y: 740 });
+    await w.step(1 / 30, 30);
+    const moving = w.anim.look && w.anim.look[1];
+    await w.step(0.2, 30);
+    const still = w.anim.look && w.anim.look[1];
+    check(Math.abs(moving - 4) < 1e-9 && still > 8.6 + 0.4 && !w.hi().loop, 'HOVER2 home hello: the head lifts to eye contact once the pointer rests still (0.1 s), before the loop', { moving, still });
+  }
+  // ---- setHoverFace: on for the whole visit, off after; the OFF run never calls the four new APIs
+  {
+    const w = loopWorld({ seed: 45 });
+    await w.step(1, 30); w.rest();
+    let offInLoop = 0;
+    await w.step(30, 30, (ww) => { if (ww.hi().loop && !ww.anim.hoverFaceOn) offInLoop++; });
+    w.leaveNow(); await w.until(() => !w.hi().loop, 3, 30); await w.step(0.1, 30);
+    check(offInLoop <= 1 && w.anim.faceLog.length === 2 && w.anim.faceLog[0][0] === true && w.anim.faceLog[1][0] === false && !w.anim.hoverFaceOn && w.hi().faceOn === false,
+      'HOVER2 setHoverFace(true) for the whole visit, false once it ends', { offInLoop, log: w.anim.faceLog });
+  }
+  {
+    const script = (ww) => {
+      const f = Math.round(ww.t * 30);
+      if (f === 1500) ww.event({ type: 'click', n: 1, x: 600, y: 740 });
+      if (f === 2400) { ww.petOn(); ww.event({ type: 'pet-start', part: 'head' }); }
+      if (f === 2490) { ww.petOff(); ww.event({ type: 'pet-end' }); }
+      if (f === 3300) ww.event({ type: 'drag-start' });
+      if (f === 3330) ww.event({ type: 'drag-end', vx: 0, vy: 0 });
+      if (f === 4200) ww.nearMove(120); if (f === 4203) ww.park(Infinity);
+    };
+    const run = async (brainFile, page) => {
+      const w = brainWorld({ seed: 23, brainFile });
+      if (page) { const vwCm = 1280 / 9.6; w.brain.setWorld({ vwCm, homeX: 60, minX: 11, maxX: vwCm - 11, floorCm: vwCm - 22, pxPerCm: 9.6, homeMin: 21, homeMax: vwCm - 21, page: Object.assign({}, HBOX) }); w.brain.setSettings({ roam: true, sound: true, pageWalk: true }); }
+      await w.step(page ? 300 : 420, 30, script);
+      return { s: JSON.stringify([w.anim.requests.map((r) => [r[0], +r[2].toFixed(4), r[1] && r[1].seed]), w.labels.map((l) => [+l[0].toFixed(4), l[1]]), w.vocals]), calls: w.anim.calls };
+    };
+    const a = await run(undefined, false), b = await run(undefined, true);
+    const zero = (c) => c.hoverWrap === 0 && c.eyeWorld === 0 && c.lifeCue === 0 && c.setHoverFace === 0;
+    check(zero(a.calls) && zero(b.calls), 'HOVER2 no hover input: zero calls to hoverWrap / eyeWorld / lifeCue / setHoverFace (home and page roaming)', { a: a.calls, b: b.calls });
+    const OLD = 'artifacts/hover2/_snapshots/base-2.2.0/extension/app/brain.js';
+    if (!existsSync(path.join(ROOT, OLD))) console.log('  skip  HOVER2 no hover input vs 2.2.0 (no snapshot)');
+    else {
+      const c = await run(OLD, false), d = await run(OLD, true);
+      check(a.s === c.s && b.s === d.s && a.s.length > 900 && b.s.includes('roamPage'), 'HOVER2 no hover input: identical requests / labels / vocals to 2.2.0 (home 420 s, page roaming 300 s)', { home: a.s === c.s, page: b.s === d.s });
+    }
+  }
+  // ---- leave with a lying trick (roll / loafPurr, 6.1 / 3.9 s): the loop is over ≤ 1.0 s after the hover-leave
+  {
+    const leaveCase = async (o, kind, at, page) => {
+      const w = loopWorld(Object.assign({ seed: 47 }, o, page ? { page: true } : {}));
+      if (page) { await w.until(() => w.pg().phase === 'walk', 45, 30); await w.step(1, 30); }
+      else await w.step(1, 30);
+      w.brain.request('hoverOrder', { kinds: [kind] });
+      w.rest();
+      await w.until(() => w.hi().action === kind, 8, 30);
+      await w.step(at, 30);
+      const t0 = w.t;
+      w.leaveNow();
+      let tEnd = -1;
+      await w.step(3, 30, (ww) => { if (tEnd < 0 && !ww.hi().loop) tEnd = ww.t; });
+      await w.step(4, 30);
+      // (a quick face-and-sit after the leave is a wrap-up, not a trick)
+      return { w, over: tEnd - t0, after: w.gest(t0 + 1e-6).filter((q) => !(q[1] && q[1].quick === 1)).length, how: w.hi().wrapHow, wrapS: w.hi().wrapS, sit: firstReq(w, 'sit', t0) };
+    };
+    for (const kind of ['roll', 'loafPurr']) {
+      const f = await leaveCase({ wrapFast: [kind] }, kind, 1.2);
+      check(f.over <= 1.0 + 1e-6 && f.after === 0 && f.how === 'fast' && f.w.anim.calls.hoverWrap >= 1 && Math.abs(f.wrapS - f.over) < 0.04,
+        `HOVER2 leave mid-${kind} (it honours the wrap-up): loop over ≤ 1.0 s, no new trick, wrapHow fast`, { over: f.over, after: f.after, how: f.how, wrapS: f.wrapS });
+      const g = await leaveCase({ wrapIgnore: [kind] }, kind, 1.2);
+      check(g.over <= 1.0 + 1 / 30 + 1e-6 && g.after === 0 && g.how === 'deadline' && g.sit !== undefined,
+        `HOVER2 leave mid-${kind} (it ignores the wrap-up): the 1.0 s deadline ends the loop (cut to the sit), no new trick`, { over: g.over, after: g.after, how: g.how });
+      const h = await leaveCase({ noHover2: true }, kind, 1.2);
+      check(h.over <= 1.0 + 1 / 30 + 1e-6 && h.after === 0 && (h.how === 'sit' || h.how === 'deadline'),
+        `HOVER2 leave mid-${kind} (no hoverWrap API): sit wrap-up, loop over ≤ 1.0 s, no new trick`, { over: h.over, after: h.after, how: h.how });
+      const p = await leaveCase({ wrapIgnore: [kind] }, kind, 1.5, true);
+      check(p.over <= 1.0 + 1 / 30 + 1e-6 && p.after === 0 && p.how === 'deadline',
+        `HOVER2 page: leave mid-${kind} (ignores the wrap-up): loop over ≤ 1.0 s, no new trick`, { over: p.over, after: p.after, how: p.how });
+    }
+    // a trick near its end (≤ 1 s left by durMax) that overruns: still over by the deadline
+    const o = await leaveCase({ hoverDur: 6.0, kinds: OLD_HOVER_KINDS, noHover2: true }, 'groom', 2.5);
+    check(o.over <= 1.0 + 1 / 30 + 1e-6 && o.after === 0 && o.how === 'deadline', 'HOVER2 leave: a trick that outlives its durMax is cut at the 1.0 s deadline', { over: o.over, how: o.how });
+  }
+  // ---- gap cap: a re-centre / re-sit still running 2.3 s after a trick is cut by the next trick (gap ≤ 2.5 s)
+  {
+    const w = loopWorld({ seed: 49, dur: { sit: 6 }, hoverDur: 1.0, kinds: OLD_HOVER_KINDS });
+    await w.step(1, 30); w.rest();
+    await w.until(() => w.hi().n >= 2 && w.hi().phase === 'gesture', 10, 30);
+    await w.step(0.5, 30);
+    w.anim.setPosition(w.anim.position.x + 3);   // the trick drifted 3 cm: the beat re-centres (walkTo, then a 6 s sit)
+    await w.until(() => w.hi().phase === 'beat', 5, 30);
+    const tb = w.t, n0 = w.hi().n;
+    await w.until(() => w.hi().n > n0, 5, 30);
+    check(w.t - tb <= 2.3 + 2 / 30 && w.reqs('walkTo', tb - 0.01).length >= 1, 'HOVER2 gap cap: a slow re-centre is cut by the next trick ≤ 2.3 s after the last one ended', { gap: w.t - tb });
+  }
+  // ---- page hello: pointer onto the walking kitten → stop at once (notice), quick face-and-sit at the rest, first trick ≤ 2.0 s
+  {
+    const arrive = async (seed, onFor, settle) => {
+      const w = loopWorld({ seed, page: true, quickSettle: settle });
+      await w.until(() => w.pg().phase === 'walk', 45, 30); await w.step(2, 30);
+      const t0 = w.t;
+      w.ctx.over = true; w.park(25); w.nearMove(25); w.event({ type: 'hover-enter', x: 600, y: 740 });
+      let stopT = -1, firstT = -1, sitReq = false, restSent = false, leftT = -1;
+      await w.step(onFor === undefined ? 4 : 2.5, 60, (ww) => {
+        const el = ww.t - t0;
+        const r = ww.lastRoam();
+        if (stopT < 0 && r && r.mode === 'stop' && ww.reqs('roamPage', t0).length) stopT = el;
+        if (firstT < 0 && ww.hi().loop && ww.hi().phase === 'gesture') firstT = el;
+        if (onFor === undefined && !restSent && el >= 0.45) { restSent = true; ww.event({ type: 'hover-rest', x: 600, y: 740 }); }
+        // moved off: over stays true through the 0.15 s leave grace (as interaction.js), the hit test says no at once
+        if (onFor !== undefined && leftT < 0 && el >= onFor) { leftT = el; ww.ctx.hitNow = () => null; }
+        if (onFor !== undefined && leftT >= 0 && el >= leftT + 0.15 && !ww.__lv) { ww.__lv = 1; ww.ctx.over = false; ww.park(Infinity); ww.event({ type: 'hover-leave', x: 900, y: 740 }); }
+      });
+      if (w.reqs('sit', t0).length || w.reqs('slowBlink', t0).length) sitReq = true;
+      return { w, t0, stopT, firstT, sitReq };
+    };
+    const res = [];
+    for (let s = 1; s <= 20; s++) { const r = await arrive(100 + s); res.push([r.stopT, r.firstT, r.w.hi().helloS, r.w.reqs('slowBlink', r.t0).map((q) => q[1].quick)]); }
+    check(res.every((r) => r[0] >= 0.06 - 1e-6 && r[0] <= 0.06 + 3 / 60), 'HOVER2 page hello: the walking kitten stops ~0.06 s after the pointer comes to rest on it (notice)', res.map((r) => +r[0].toFixed(3)));
+    check(res.every((r) => r[1] > 0 && r[1] <= 2.0 && Math.abs(r[2] - r[1]) < 0.02), 'HOVER2 page hello: first trick ≤ 2.0 s after the arrival (fake quick face-and-sit 1.3 s), info().hover.helloS', res.map((r) => +r[1].toFixed(3)));
+    check(res.every((r) => r[3].length >= 1 && r[3][0] === 1), 'HOVER2 page hello: the face-and-sit is requested with quick: 1', res[0][3]);
+    // [hover2 §C5] faceGo: the greeting starts once the face-and-sit sits within 5 deg of the viewer (not at its slow blink's end);
+    // sat 6.9 deg off: it waits (the face-and-sit's own end at 1.3 s)
+    {
+      const near = await arrive(131, undefined, { at: 0.7, yaw: 0.07 }), far = await arrive(132, undefined, { at: 0.7, yaw: 0.12 });
+      const nT = near.firstT, fT = far.firstT;
+      check(nT > 0 && nT <= 0.45 + 0.7 + 0.1 && fT > nT + 0.4 && fT <= 2.0,
+        'HOVER2 page hello: the first trick starts once it sits within 5 deg of the viewer (LOOP.faceGo), not before', { near: +nT.toFixed(3), far: +fT.toFixed(3) });
+    }
+    const a = await arrive(121);
+    check(a.w.hi().notices === 1, 'HOVER2 page: info().hover.notices counts the stop', a.w.hi().notices);
+    // a pointer crossing the walking kitten (on it 0.3 s): stops, walks on at the leave, no sit, no loop
+    const c = await arrive(122, 0.3);
+    const tr = c.w.reqs('roamPage', c.t0).map((q) => [q[1].mode, +(q[2] - c.t0).toFixed(3)]);
+    const walkOn = tr.find((q) => q[0] === 'roam');
+    check(tr[0] && tr[0][0] === 'stop' && walkOn && walkOn[1] - tr[0][1] < 0.6 && !c.sitReq && c.w.hi().visits === 0 && c.w.pg().phase === 'walk' && c.w.pg().plays === 0,
+      'HOVER2 page: a pointer crossing the walking kitten (0.3 s, then the 0.15 s leave grace) stops it < 0.6 s, it walks on at the leave, no sit, no loop', tr);
+    // a click passing over the walking kitten (one frame on it): no notice stop (the click's own home walk only)
+    const w = loopWorld({ seed: 123, page: true });
+    await w.until(() => w.pg().phase === 'walk', 45, 30); await w.step(2, 30);
+    const t1 = w.t;
+    w.ctx.over = true; w.park(25); w.nearMove(25); w.event({ type: 'hover-enter', x: 600, y: 740 }); await w.step(1 / 60, 60);
+    w.event({ type: 'click', n: 1, x: 600, y: 740 }); w.ctx.over = false; await w.step(1, 60);
+    const modes = w.reqs('roamPage', t1).map((q) => q[1].mode);
+    check(modes[0] === 'home' && !modes.includes('stop'), 'HOVER2 page: a click passing over the walking kitten never triggers the notice stop', modes);
   }
 }
 

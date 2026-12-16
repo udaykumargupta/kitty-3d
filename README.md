@@ -1,6 +1,6 @@
 # Kitty 3D — a cute 3D virtual pet cat for Chrome
 
-Kitty 3D is a Chrome extension that lets a small, realistic 3D kitten live along the bottom edge of your tabs.
+Kitty 3D is a Chrome extension that lets a small, realistic 3D kitten explore your tabs and live along their bottom edge.
 Turn it on and a peach kitten ("Kitty" by default; you can rename it) walks in from the side of the window, sits down and looks at your
 cursor. It wanders, grooms, stretches, yawns and naps. It purrs when you stroke it, mews when you click it,
 and you can pick it up by the scruff and carry it somewhere else.
@@ -28,6 +28,7 @@ The kitten appears on web pages you open or switch to. Tabs that were already op
 |---|---|
 | Move the cursor around | watches it: the eyes lead and the head follows |
 | Stroke the head or back (just move the cursor back and forth, no button) | leans into your "hand", slow-blinks and purrs, may knead |
+| Rest the cursor on it | shows off, one trick after another for as long as the cursor stays (over 20 tricks: waves, boxes, jumps, rolls over, plays peekaboo, chases its tail, sneezes and more). Move away and it finishes the trick and settles. If it is walking around the page, it stops, turns to you and performs, then walks on |
 | Click it | mews; quick clicks make it trill |
 | Press on it and drag | picks it up by the scruff; let go and it drops and lands on its feet. It remembers where you put it |
 | Wiggle the cursor near the floor, then stop | crouches, wiggles and pounces |
@@ -44,6 +45,7 @@ You can change the shortcut at `chrome://extensions/shortcuts`.
 | Size | S, M or L |
 | Sound | soft mews, trills and a purr, synthesised in the browser. It only plays after you have clicked on the page |
 | Roam freely | lets the kitten wander along the bottom of the window on its own |
+| Walk all over the page | on by default: the kitten explores the whole page in every direction. Click it to call it home, or drag it: dropped near the bottom it stays home, dropped elsewhere it explores from there. After a few minutes' rest at home it sets off again |
 | Cute effects | small floating hearts while purring and a gentle "z z" while asleep |
 | Hide on *this site* | keeps the kitten off the site you are on. It is not available on browser pages, where extensions cannot run |
 | Advanced: Quality | Auto (default) lowers the detail if frames get slow; High; Low |

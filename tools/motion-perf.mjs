@@ -10,7 +10,7 @@ import path from 'node:path';
 const ARGS = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith('--')).map((a) => { const [k, v] = a.slice(2).split('='); return [k, v === undefined ? true : v]; }));
 const N = +(ARGS.frames || 300), PASSES = +(ARGS.passes || 5), QUALS = String(ARGS.quality || 'medium,high,low').split(',');
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-const SRC = ['kitten/ik.js', 'kitten/gait.js', 'kitten/animator.js', 'kitten/kinds-rest.js', 'kitten/kinds-self.js', 'kitten/kinds-pet.js', 'kitten/kinds-carry.js', 'kitten/kinds-play.js'].map((f) => readFileSync(path.join(ROOT, 'extension', f), 'utf8')).join('\n;\n');
+const SRC = ['kitten/ik.js', 'kitten/gait.js', 'kitten/animator.js', 'kitten/kinds-rest.js', 'kitten/kinds-self.js', 'kitten/kinds-pet.js', 'kitten/kinds-carry.js', 'kitten/kinds-play.js', 'kitten/kinds-tricks-paws.js', 'kitten/kinds-tricks-up.js', 'kitten/kinds-tricks-body.js', 'kitten/kinds-tricks-face.js'].map((f) => readFileSync(path.join(ROOT, 'extension', f), 'utf8')).join('\n;\n');
 
 const browser = await launch();
 const out = {};

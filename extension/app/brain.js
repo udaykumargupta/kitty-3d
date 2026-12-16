@@ -6,11 +6,17 @@
 //        optional: pxPerCm / pxX (css px per cm vertical / horizontal: drag-end px/s → cm/s when the event has no
 //        vxCm/vyCm), homeMin/homeMax (the home range a
 //        carry landing is clamped into; default minX/maxX)
-//   brain.setSettings({ roam, sound })               live
+//   brain.setSettings({ roam, sound, [pageWalk] })   live (pageWalk missing = false: page roaming off)
+//   ROAM (ROAM-DESIGN §1.2-1.4, §3.4): setWorld({ ..., page: { ok, x0, x1, z0, z1, bandZ, ky } }) (missing = off);
+//       behaviour 'page' (phase 'out' | 'walk' | 'pause' | 'pet' | 'home'); brain.camera 'home' | 'page' (main eases
+//       the page camera toward it); drag-end events carry zone 'home' | 'page' (main); brain.takeRelocate() → null |
+//       cause (main puts the kitten sitting at home: 'reduced' with a fade, 'tab' / 'lost' at once);
+//       brain.request('page', { mode: 'start' | 'home' }); info().page. Page draws use their own RNG (prng): with
+//       pageWalk off every other draw is unchanged.
 //   brain.update(dt, events, ctx)                    events = input.frame(...) unchanged;
 //        ctx = { cursor: [x,y,z] | null, over, hitNow(), disarm(), cursorDist, calm, pet, pointerType, buttons }
 //   brain.label        data-state value (§1.4 list)
-//   brain.behaviour    'enter' | 'home' | 'idle' | 'hover' | 'wander' | 'pet' | 'carry' | 'sleep' | 'wake' | 'hunt' | 'exit'
+//   brain.behaviour    'enter' | 'home' | 'idle' | 'hover' | 'wander' | 'pet' | 'carry' | 'sleep' | 'wake' | 'hunt' | 'exit' | 'page'
 //   M4: brain.enter({ fromX, toX }) → bool   once after setWorld: the walk-in (false → main's M1 fade-in sit);
 //       brain.arrive() → plan (enter with the brain's own nearest-edge start)
 //       brain.exit([{ toX, deadline } | { auto: true }]) → bool   from any state; true = the brain requested the walk-off
@@ -22,17 +28,21 @@
 //   brain.thumpOk      true while a carry drop is landing (main: thump only then)
 //   brain.purrLevel(petLevel) → sound purr level (0.35 + 0.65·L; 0.5 after 45 s of continuous purr)
 //   brain.actions()    the hover kinds the animator supports (what the bag draws from)
-//   brain.request(kind, opts)   debug: 'wander' | 'hover' {kind?} | 'sleep' | 'wake' {mode} | 'act' {kind} | 'loaf'
+//   brain.request(kind, opts)   debug: 'wander' | 'hover' {kind?} | 'sleep' | 'wake' {mode} | 'act' {kind} | 'loaf' |
+//                               'hoverOrder' {kinds} ([HOVER] the next loop gestures in this order; films / tests)
 //   brain.info()       { behaviour, label, features, hover, wander, idle, pet, carry, sleep, voice }
 //   brain.seed(n), brain.setReduced(b), brain.exit(), brain.dispose()
 //
-// Arbitration (§2.1): exit > carry > fall/land > click (wander, or wake when asleep) > pet > hover play >
+// Arbitration (§2.1): exit > carry > fall/land > click (wander, or wake when asleep) > pet > [ROAM] page > hover play >
 // wake-on-approach > roam > self acts > loaf/sleep > idle sit. A new behaviour starts only if it outranks the running
 // one; nothing is queued except the animator's landing queue and pendingRest. Every async continuation carries a
 // generation token. All timers are sim time (dt), never setTimeout.
 //
-// Hover / wander rules (M1/M2, unchanged): first hover = dance, shuffle bag without immediate repeats, ≤ 2 calm extras
-// while the pointer keeps resting; a click during a wander is a 0.8 s glance (+ a mew at most every 2 s).
+// Hover / wander rules: [HOVER] a pointer resting on the kitten starts the continuous hover loop (HOVER-DESIGN §3-4):
+// a greeting (the session's first = dance), then gesture after gesture with 0.5-1.5 s beats for as long as the pointer
+// stays (own RNG lrng; shuffle bag over every supported hover kind, no repeats / same family twice, never 3 lively in a
+// row, calmer after 2 min); on the page it stops and plays in place ('play'). Debug request('hover') and the idle bat
+// keep the M2 single-action path (rng). A click during a wander is a 0.8 s glance (+ a mew at most every 2 s).
 (function (MK) {
   'use strict';
 
@@ -68,6 +78,38 @@
   const ROAM_CALM_SCROLL = 8;    // roam waits 8 s after a scroll / wheel / key (M4 fix: hunt also 8 s, was 4)
   const PET_CALM_T = 3;          // §0 item 6 / §2.6: one calm-extra window after a pet session
   const SLEEPISH = { loaf: 1, drowsy: 1, lie: 1, sleep: 1, stir: 1 };
+  // [ROAM] page roaming (ROAM-DESIGN §1.3): uniform ranges as [min, span] s
+  const PAGE = { first: [25, 10], rest: [180, 120], switchOn: [5, 5], wakeGap: 8, userGap: 3, outCam: 0.3, outCamMax: 3,
+    outMax: 8, glance: 0.5, petResume: 1.5, homeMax: 30, hiddenHome: 60, camHomeZ: -1.5, speed: 12 };
+  const PAGE_PAUSE = { sniff: 1, look: 1, lookAround: 1 };
+  // [HOVER] continuous hover loop (HOVER-DESIGN §3-4, artifacts/hover/design/packs.json): per kind [energy L|C, family,
+  // greet 0|1, reducedOk 0|1, durMax s, vis]. A kind missing here counts as calm, its own family, not reduced-ok.
+  // [hover2] vis = visual family bitmask (POLISH-DESIGN §A.6 / §C1): 1 = a paw near the face (never two in a row),
+  // 2 = up on the hind legs (at least 2 other tricks between two of them)
+  const HOVER_META = {
+    dance: ['L', 'hop', 1, 0, 4.5, 0], pawLifts: ['C', 'paw', 0, 0, 2.8, 0], headTilt: ['C', 'face', 0, 1, 3.5, 0],
+    bat: ['L', 'paw', 0, 1, 2.2, 0], groom: ['C', 'groom', 0, 1, 3.2, 1], stretch: ['C', 'ground', 0, 0, 4.2, 0],
+    knead: ['C', 'paw', 0, 1, 3.5, 0], slowBlink: ['C', 'soft', 0, 1, 2.0, 0], pounceInPlace: ['L', 'hop', 0, 0, 4.5, 0],
+    wiggle: ['L', 'hop', 1, 0, 2.8, 0],
+    wave: ['L', 'paw', 1, 0, 3.6, 1], screenTap: ['L', 'paw', 1, 0, 3.4, 1], headRub: ['C', 'soft', 0, 1, 3.8, 0],
+    sitPretty: ['C', 'soft', 0, 1, 4.0, 0], standUp: ['L', 'up', 1, 0, 3.4, 2], boxing: ['L', 'up', 1, 0, 3.8, 3],
+    jumpCatch: ['L', 'hop', 1, 0, 3.2, 3], pronk: ['L', 'hop', 0, 0, 3.2, 0], chaseTail: ['L', 'spin', 0, 0, 4.8, 0],
+    circleSit: ['C', 'spin', 0, 0, 4.1, 0], roll: ['L', 'ground', 0, 0, 6.3, 0], loafPurr: ['C', 'ground', 0, 1, 4.2, 0],
+    peekaboo: ['L', 'face', 1, 0, 3.2, 0], scratchEar: ['C', 'groom', 0, 0, 3.6, 1], sniffUp: ['C', 'face', 0, 1, 3.2, 0],
+    sneeze: ['C', 'groom', 0, 0, 3.4, 0],
+  };
+  // beats as [min, span] s (beatL after a lively gesture, beatC after a calm one; beat = their overall 0.6-1.6 s range); calmAt = s of continuous hover before the calmer phase; calmW = calm weight there (3:1);
+  // wrapMax = a gesture with more left than this is wrapped up (sit) on leave; recent = share of the pool that must
+  // play before a kind comes back; petBeat = the beat before the loop resumes after a pet; played = info log cap
+  // [hover2] (POLISH-DESIGN §C3, §C6): look = the "just looking at you" beat (1.8-2.4 s) every lookN [min, span] tricks
+  // (calm phase lookNC, reduced lookNR); redBeat = reduced-motion beats; settleCut = a re-centre / re-sit still running
+  // this long after the last trick ended is cut by the next trick (gap cap 2.5 s); wrapDeadline = s after the hover-leave
+  // the loop ends regardless; recentLen = pick history kept; still = s the pointer must rest still on the walking kitten
+  // before it stops to notice it (a click / drag / stroke passing over it never stops it); early = s of that stillness
+  // after which the noticing kitten turns to face you and sits without waiting for the 0.45 s hover-rest
+  const LOOP = { beat: [0.6, 1.0], beatL: [0.9, 0.7], beatC: [0.6, 0.6], calmBeat: [1.0, 0.6], calmAt: 120, calmW: 0.75, wrapMax: 1.0, wrapTurn: 2.5, recent: 0.6, petBeat: 1.5,
+    played: 64, durDef: 4, look: [1.8, 0.6], lookN: [5, 3], lookNC: [4, 2], lookNR: [4, 3], redBeat: [1.0, 1.0], settleCut: 2.3,
+    wrapDeadline: 1.0, recentLen: 48, still: 0.06, early: 0.32, faceGo: 0.085 };
 
   const wrapPi = (a) => { a = (a + Math.PI) % (2 * Math.PI); if (a < 0) a += 2 * Math.PI; return a - Math.PI; };
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -81,7 +123,8 @@
     const onVocal = typeof opts.onVocal === 'function' ? opts.onVocal : null;
     const onHomeChange = typeof opts.onHomeChange === 'function' ? opts.onHomeChange : null;
     const world = { vwCm: 133, homeX: 100, minX: 11, maxX: 122, floorCm: 111, pxPerCm: 9.6, pxX: 0, homeMin: 11, homeMax: 122 };
-    const settings = { roam: true, sound: true };
+    const settings = { roam: true, sound: true, pageWalk: false };
+    world.page = null;
 
     let behaviour = 'enter';
     let gen = 0;                 // generation token for async continuations
@@ -118,6 +161,7 @@
     // M3 clocks and state
     let quiet = 0, far = 0;
     let lastCursor = null;       // [x, y] stage cm of the last frame's cursor (real-move check)
+    let curNow = null;           // [HOVER] this frame's cursor (stage cm) for a gesture started before the look target is set
     const idle = { nextAct: NaN, suppressT: 0, lastAct: null, acts: 0, act: null, actT: 0, actDur: 0, lastRoamT: -1e9,
       lastStretchT: -1e9, roamsAway: 0, roams: 0, standT: 0, loafed: false, sitUpT: -1, lookDir: 1, roamHome: false, log: [] };
     const sleep = { phase: null, sleptT: 0, selfWakeAt: Infinity, holdT: -1, stirT: -1, stirCause: null,
@@ -136,11 +180,29 @@
       freezes: 0, why: {} };
     const bat = { count: 0, row: 0, lastT: -1e9, restT: 0, cx: NaN, cy: NaN, last: null, armed: false };
     const edge = { entering: false, enterT: 0, plan: null, exitPlan: null, adopts: 0, pendingAdopt: NaN, adopting: false };
+    // [ROAM] page roaming state; prng = its own draws (the OFF path never consumes it)
+    let prng = MK.math.rng((((opts.seed >>> 0) || 1) ^ 0x2c1b3c6d) >>> 0 || 1);
+    // [HOVER] the continuous hover loop: its own draws (lrng). Nothing without a pointer resting on the kitten consumes it.
+    let lrng = MK.math.rng((((opts.seed >>> 0) || 1) ^ 0x68a3d1b7) >>> 0 || 1);
+    const loop = { on: false, phase: 'idle', onPage: false, x: 0, visitT: 0, n: 0, kind: null, kindT: 0, beatT: 0, beatLen: 0,
+      calm: false, greet: null, lastGreet: null, lastFamily: null, livelyRun: 0, calmNext: false, again: false,
+      recent: [], bag: [], played: [], visits: 0, total: 0, wraps: 0, force: [], wrapK: null,
+      // [hover2] look beats, leave timing, hello timing, the face rule, the last pick's rule state (POLISH-DESIGN §C7)
+      sinceLook: 0, lookEvery: 6, looks: 0, beatKind: 'beat', vis: 0, leaveT: -1, wrapS: -1, wrapHow: null, enterT: -1, helloS: -1,
+      startT: -1, restT: -1, face: false, pick: { relax: 0, pool: 'all', win: 0 } };
+    let loopHold = false;        // leave() called by the loop itself (its next gesture): the loop goes on
+    const page = { phase: null, t: 0, readyAt: NaN, firstIn: NaN, roams: 0, homes: 0, drops: 0, homeCause: null, lastZone: null,
+      camera: 'home', glanceT: 0, petEndAt: -1, playEndAt: -1, plays: 0, wakeEndT: -1e9, relocate: null, rising: false, homeLeg: false, outWalk: false, log: [],
+      stopP: null, noticeT: -1, notices: 0 };
+    const pageBoxArg = { x0: 0, x1: 0, z0: 0, z1: 0 };
 
     const unsubs = [];
     if (typeof anim.on === 'function') {
       unsubs.push(anim.on('wander', (e) => { if (wander.active && e && e.phase) wander.phase = e.phase; }));
       unsubs.push(anim.on('purr', (e) => { voice.purrOn = !!(e && e.on); if (!voice.purrOn) voice.purrT = 0; }));
+      // [ROAM] the camera goes home on the last leg along the home line: 'final' (if the animator emits it) or 'arrive'
+      unsubs.push(anim.on('roam', (e) => { if (e && e.phase === 'walk' && page.phase === 'out') page.outWalk = true; }));
+      unsubs.push(anim.on('roam', (e) => { if (e && (e.phase === 'final' || e.phase === 'arrive' || (e.phase === 'home' && e.kind === 'final')) && page.phase === 'home') page.homeLeg = true; }));
     }
 
     // ---------------------------------------------------------------- capabilities
@@ -173,6 +235,7 @@
     };
     const postureNow = () => anim.posture || animState();
     const inLoaf = () => animState() === 'loaf' || postureNow() === 'loaf';
+    const yawNow = () => { const R = anim.debug && anim.debug.R; return R ? fin(R.yaw, 0) : 0; };
 
     // ---------------------------------------------------------------- voice (§2.5)
     function vocal(kind, level, gated) {   // gated = caused by a user event earlier than 1 s ago (sleepy mew)
@@ -231,6 +294,7 @@
     function leave(why) {
       gen++;
       hover.action = null;
+      if (!loopHold) loopEnd();
       settling = false;
       if (wander.active) {
         wander.last = { result: why || 'interrupted', mode: wander.mode, seed: wander.seed, doneT: wander.t, homeT: wander.homeT,
@@ -280,6 +344,333 @@
         settleHome();
       });
       return true;
+    }
+
+    // ---------------------------------------------------------------- [HOVER] continuous hover loop (HOVER-DESIGN §3)
+    // hover-rest → a greeting → beat (0.5-1.5 s: looks at the cursor, life layer) → gesture → beat → ... for as long as the
+    // pointer stays on the kitten (hover.over). hover-leave: no new gesture, the running one finishes (or is wrapped up
+    // with a sit when > 1 s is left), then it settles (home) or walks on 1.5 s later (page 'play').
+    const hmeta = (k) => HOVER_META[k] || null;
+    const lively = (k) => { const m = hmeta(k); return !!m && m[0] === 'L'; };
+    const famOf = (k) => { const m = hmeta(k); return m ? m[1] : k; };
+    const durMaxOf = (k) => { const m = hmeta(k); return m ? m[4] : LOOP.durDef; };
+    const visOf = (k) => { const m = hmeta(k); return m ? (m[5] | 0) : 0; };
+    const lrandInt = () => Math.floor(lrng() * 2147483646) + 1;
+    // [hover fix] eye contact: the pointer resting on the kitten projects onto its own chest, and looking down at it
+    // lowered the head and the lids (a sullen face through the loop). While the loop runs the gaze never drops more than
+    // GAZE.down below the line to the camera (home 10 deg, page 30 deg): the kitten looks at you; a pointer above that
+    // line is still looked up at. Only while loop.on (no pointer on the kitten: nothing changes).
+    // [hover2 §B3/§C4] the line starts at the eyes' REAL position (anim.eyeWorld: higher in a standing trick) when the
+    // animator gives it; else the 2.2.0 constant eye height at the root's z.
+    const GAZE = { eyeY: 8.4, home: 10, page: 30, down: 5, far: 40, side: 8 };
+    const gazeArr = [0, 0, 0], gazeLook = [0, 0, 0];
+    function loopGaze(src, out, onPage) {
+      out[0] = src[0]; out[1] = src[1]; out[2] = src[2];
+      let ey = GAZE.eyeY, ez = fin(anim.position && anim.position.z, 0);
+      const e = anim.eyeWorld;
+      if (e && Number.isFinite(e[1]) && Number.isFinite(e[2])) { ey = e[1]; ez = e[2]; }
+      const d = Math.max(6, fin(src[2], 18) - ez);
+      const pitch = ((onPage === undefined ? loop.onPage : onPage) ? GAZE.page : GAZE.home) - GAZE.down;
+      // [hover2 fix] a far point (GAZE.far cm out) on the line to the viewer: the pointer resting on the kitten is only
+      // ~6 cm from its eyes, so a pointer 2 cm to the side turned the eyes ~18 deg sideways ('unimpressed' side-eye on the
+      // page). The pointer's side angle is kept up to GAZE.side deg; its elevation only when above the viewer line.
+      const ex = e && Number.isFinite(e[0]) ? e[0] : fin(anim.position && anim.position.x, 0);
+      const R2D = Math.PI / 180;
+      const side = Math.max(-GAZE.side * R2D, Math.min(GAZE.side * R2D, Math.atan2(fin(src[0], ex) - ex, d)));
+      const elev = Math.max(pitch * R2D, Math.atan2(fin(src[1], ey) - ey, d));
+      out[0] = ex + GAZE.far * Math.tan(side); out[1] = ey + GAZE.far * Math.tan(elev); out[2] = ez + GAZE.far;
+      return out;
+    }
+    function lshuffle(a) {
+      for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(lrng() * (i + 1)); const t = a[i]; a[i] = a[j]; a[j] = t; }
+      return a;
+    }
+    /** every supported hover kind (old and new); reduced motion: the calm, reduced-ok ones only */
+    function loopKinds() {
+      const src = (MK.Animator && Array.isArray(MK.Animator.HOVER_KINDS)) ? MK.Animator.HOVER_KINDS : ALL_HOVER;
+      const out = [];
+      for (let i = 0; i < src.length; i++) {
+        const k = src[i];
+        if (out.indexOf(k) >= 0) continue;
+        if (reduced) { const m = hmeta(k); if (!m || m[0] !== 'C' || !m[3]) continue; }
+        // [hover2 fix] at home the kitten's floor is the viewport's bottom edge: on its back only an upside-down head shows
+        // (the belly is below the screen), so roll plays only on the page (a debug hoverOrder may still force it)
+        if (k === 'roll' && !loop.onPage && loop.force.indexOf('roll') < 0) continue;
+        if (supports(k)) out.push(k);
+      }
+      return out;
+    }
+    /** [hover2 §C2.4] the last w picks of a pool (the pick history filtered to its members), w = clamp(ceil(0.6 m), 1,
+     *  m - 2) for a pool of m kinds: a kind comes back only after most of ITS pool played (calm phase included) */
+    function poolRecent(pool, rec, out) {
+      out.length = 0;
+      const m = pool.length;
+      const w = m >= 3 ? Math.max(1, Math.min(Math.ceil(LOOP.recent * m), m - 2)) : Math.max(0, m - 1);
+      for (let i = rec.length - 1; i >= 0 && out.length < w; i--) if (pool.indexOf(rec[i]) >= 0) out.push(rec[i]);
+      return w;
+    }
+    const pickCalm = [], recCalm = [], recAll = [];
+    /** HOVER-DESIGN §3.4 + POLISH-DESIGN §C2: shuffle bag over all kinds; never the kind just played (absolute: with
+     *  nothing else the loop beats on); not one of the last w of its pool; not the last family, not a paw-at-the-face
+     *  after a paw-at-the-face, not an up trick within 2 picks of another; never 3 lively in a row; calm 3:1 in the calm
+     *  phase; mode 'greet' (lively greet-eligible, not the last visit's greeting) or 'calm'. Rules relax (calm weight,
+     *  recency, families, energy) only when nothing fits. */
+    function loopPick(mode) {
+      const kinds = loopKinds();
+      const n = kinds.length;
+      if (!n) return null;
+      const bag = loop.bag;
+      for (let i = bag.length - 1; i >= 0; i--) if (kinds.indexOf(bag[i]) < 0) bag.splice(i, 1);
+      const rec = loop.recent;
+      const last = rec.length ? rec[rec.length - 1] : null;
+      if (!bag.length) {
+        const fresh = lshuffle(kinds.slice());
+        if (fresh.length > 1 && fresh[0] === last) { const j = 1 + Math.floor(lrng() * (fresh.length - 1)); const t = fresh[0]; fresh[0] = fresh[j]; fresh[j] = t; }
+        for (let i = 0; i < fresh.length; i++) bag.push(fresh[i]);
+      }
+      let k = null, relax = 0, poolName = 'all', win = 0;
+      while (!k && loop.force.length) { const f = loop.force.shift(); if (kinds.indexOf(f) >= 0) { k = f; relax = -1; poolName = 'force'; } }   // debug: request('hoverOrder')
+      if (!k && mode === 'greet' && firstHover) {   // 2.1.1: the first hover of the session is the dance
+        firstHover = false;
+        if (kinds.indexOf('dance') >= 0 && !reduced) { k = 'dance'; relax = -1; poolName = 'first'; }
+      }
+      if (!k) {
+        const rest = [];
+        for (let i = 0; i < n; i++) if (bag.indexOf(kinds[i]) < 0) rest.push(kinds[i]);
+        const order = bag.concat(lshuffle(rest));
+        const calmOnly = mode === 'calm' || (!reduced && loop.livelyRun >= 2);
+        const wantCalm = loop.calm && lrng() < LOOP.calmW;
+        const fam = loop.lastFamily;
+        pickCalm.length = 0;
+        for (let i = 0; i < n; i++) if (!lively(kinds[i])) pickCalm.push(kinds[i]);
+        const winC = poolRecent(pickCalm, rec, recCalm), winA = poolRecent(kinds, rec, recAll);
+        const lastVis = visOf(last), upNear = ((lastVis | visOf(rec.length > 1 ? rec[rec.length - 2] : null)) & 2) !== 0;
+        const ok = (q, lvl, greet) => {
+          if (q === last) return false;   // absolute (never relaxed)
+          const lv = lively(q);
+          if (greet) { const m = hmeta(q); if (!m || m[0] !== 'L' || !m[2]) return false; if (lvl < 5 && q === loop.lastGreet) return false; }
+          const calmPool = (lvl < 5 && calmOnly) || (lvl < 1 && wantCalm);
+          if (calmPool && lv) return false;
+          if (lvl < 2 && (calmPool ? recCalm : recAll).indexOf(q) >= 0) return false;
+          if (lvl < 4) {
+            if (fam !== null && famOf(q) === fam) return false;
+            const v = visOf(q);
+            if ((v & 1) && (lastVis & 1)) return false;
+            if ((v & 2) && upNear) return false;
+          }
+          return true;
+        };
+        const find = (greet) => {
+          for (let lvl = 0; lvl <= 5; lvl++) {
+            for (let i = 0; i < order.length; i++) {
+              if (!ok(order[i], lvl, greet)) continue;
+              relax = lvl;
+              const cp = (lvl < 5 && calmOnly) || (lvl < 1 && wantCalm);
+              poolName = cp ? 'calm' : 'all'; win = cp ? winC : winA;
+              return order[i];
+            }
+          }
+          return null;
+        };
+        if (mode === 'greet' && !reduced) k = find(true);
+        if (!k) k = find(false);
+      }
+      if (!k) return null;
+      const bi = bag.indexOf(k);
+      if (bi >= 0) bag.splice(bi, 1);
+      rec.push(k); if (rec.length > LOOP.recentLen) rec.shift();
+      loop.lastFamily = famOf(k);
+      loop.livelyRun = lively(k) ? loop.livelyRun + 1 : 0;
+      loop.vis = visOf(k);
+      loop.pick.relax = relax; loop.pick.pool = poolName; loop.pick.win = win;
+      if (loop.played.length >= LOOP.played) loop.played.shift();
+      loop.played.push(k);
+      return k;
+    }
+    /** [hover2 §B6] the animator's happy-face rule while a visit runs (no call at all without one) */
+    function loopFace(on) {
+      if (loop.face === on) return;
+      loop.face = on;
+      if (typeof anim.setHoverFace === 'function') { try { anim.setHoverFace(on); } catch (_) { /* ignore */ } }
+    }
+    const lookDraw = () => { const L = reduced ? LOOP.lookNR : loop.calm ? LOOP.lookNC : LOOP.lookN; return L[0] + Math.floor(lrng() * L[1]); };
+    function loopEnd() {
+      if (loop.on && loop.startT >= 0 && loop.leaveT >= loop.startT && loop.wrapS < 0) loop.wrapS = simT - loop.leaveT;
+      loop.on = false; loop.phase = 'idle'; loop.kind = null; loop.again = false; loop.calmNext = false;
+      if (loop.face) loopFace(false);
+    }
+    /** a new hover visit: the greeting (or one calm kind within 3 s after a pet, today's rule) */
+    function loopStart(onPage) {
+      const afterPet = simT - pet.lastEndT <= PET_CALM_T;
+      if (afterPet && pet.calmUsed) return false;   // 2.1.1: one calm action at most within 3 s after a pet
+      loop.on = true; loop.onPage = !!onPage; loop.x = onPage ? anim.position.x : restX;
+      loop.visitT = 0; loop.n = 0; loop.calm = false; loop.again = false; loop.livelyRun = 0; loop.greet = null;
+      loop.played.length = 0; loop.visits++; loop.calmNext = false;
+      loop.startT = simT; loop.wrapS = -1; loop.wrapHow = null; loop.beatKind = 'beat';
+      loop.sinceLook = 0; loop.lookEvery = lookDraw();
+      hover.session = true; hover.extras = 0;
+      loopFace(true);
+      let k;
+      if (afterPet) { pet.calmUsed = true; k = loopPick('calm'); }
+      else { k = loopPick('greet'); if (k) { loop.greet = k; loop.lastGreet = k; } }
+      if (!k) { loopEnd(); return false; }
+      // hello time (§C7): page = from the pointer's arrival on the walking kitten, home = from the rest
+      const from = onPage && loop.enterT >= 0 && loop.enterT <= loop.restT ? loop.enterT : loop.restT;
+      loop.helloS = from >= 0 ? simT - from : -1;
+      loopGesture(k);
+      return true;
+    }
+    function loopGesture(kind) {
+      loopHold = true; leave(); loopHold = false;
+      const tok = gen;
+      if (!loop.onPage) behaviour = 'hover';   // on the page: behaviour 'page', phase 'play'
+      resetQuiet();
+      hover.action = kind; hover.count++;
+      if (kind !== loop.greet || loop.n > 0) hover.extras++;
+      loop.phase = 'gesture'; loop.kind = kind; loop.kindT = simT; loop.n++; loop.total++; loop.sinceLook++;
+      const o = { seed: lrandInt(), homeX: loop.x };
+      const lk = lookSet ? lookArr : curNow;
+      if (lk) { loopGaze(lk, gazeLook); o.look = [gazeLook[0], gazeLook[1], gazeLook[2]]; }
+      if (kind === 'bat' && lk) { o.x = lk[0]; o.y = clamp(lk[1], 2, 12); }
+      req(kind, o).then((r) => {
+        hover.last = { kind, result: r };
+        if (tok !== gen || disposed) return;
+        hover.action = null; loop.kind = null;
+        if (!loop.on || loop.phase === 'wrap' || !hover.over) { loopFinish(); return; }
+        loopNextBeat(kind);
+      });
+    }
+    /** [hover2 §C3] the beat after a trick: 0.9-1.6 s after a lively one, 0.6-1.2 s after a calm one (calm phase 1.0-1.6,
+     *  reduced 1.0-2.0); every 5-7 tricks (calm phase 4-5, reduced 4-6) a 1.8-2.4 s "just looking at you" beat */
+    function loopNextBeat(kind) {
+      if (loop.sinceLook >= loop.lookEvery) { loopBeat(LOOP.look[0] + LOOP.look[1] * lrng(), true); return; }
+      // [integ] the beat breathes with the energy: a little longer after a lively gesture (it catches its breath)
+      const B = reduced ? LOOP.redBeat : loop.calm ? LOOP.calmBeat : lively(kind) ? LOOP.beatL : LOOP.beatC;
+      loopBeat(B[0] + B[1] * lrng(), false);
+    }
+    /** between two gestures: no animator request (the life layer and the look at the viewer carry it); a gesture
+     *  that drifted > 1 cm (or did not end in the sit) is put back first (the beat clock runs meanwhile) */
+    function loopBeat(len, look) {
+      loop.phase = 'beat'; loop.beatT = 0; loop.beatLen = len;
+      loop.beatKind = look ? 'look' : 'beat';
+      if (look) {
+        loop.looks++; loop.sinceLook = 0; loop.lookEvery = lookDraw();
+        if (typeof anim.lifeCue === 'function') {
+          const side = curNow && fin(curNow[0], 0) < fin(anim.position.x, 0) ? -1 : 1;
+          try { anim.lifeCue(reduced ? 'slowBlink' : 'look', side); } catch (_) { /* ignore */ }
+        }
+      }
+      const tok = gen;
+      const x = anim.position.x;
+      if (loop.onPage) {   // on the page: the spot where it stands (no walkTo re-centre); back to the sit facing the viewer
+        loop.x = x;
+        if ((anim.state !== 'sit' || Math.abs(yawNow()) > 0.05) && !anim.busy) {
+          const pre = supports('slowBlink') ? 'slowBlink' : 'sit';
+          settling = true;
+          req(pre, pre === 'sit' ? undefined : { seed: lrandInt(), homeX: x }).then(() => { if (tok === gen) settling = false; });
+        }
+      } else if (Math.abs(x - loop.x) > 1.0 && supports('walkTo')) {
+        settling = true;
+        req('walkTo', { x: loop.x, face: true }).then((r) => {
+          if (tok !== gen || disposed) return;
+          if (r !== 'done') { settling = false; return; }
+          req('sit').then(() => { if (tok === gen) settling = false; });
+        });
+      } else if (anim.state !== 'sit' && !anim.busy && supports('sit')) {
+        settling = true;
+        req('sit').then(() => { if (tok === gen) settling = false; });
+      }
+    }
+    /** the pointer left (hover-leave): no new gesture. [hover2 §C6] A trick that can wrap itself up (anim.hoverWrap)
+     *  does (<= 0.9 s); else one with > 1 s left is wrapped up at once (facing: a quick sit, a hop's queues behind its
+     *  landing; turned away: the quick face-and-sit); 1.0 s after the leave the loop ends regardless (loopStep). */
+    function loopWrap() {
+      if (!loop.on) return;
+      loop.leaveT = simT;
+      if (loop.phase === 'gesture') {
+        loop.phase = 'wrap'; loop.wraps++; loop.wrapK = null;
+        let fast = false;
+        if (typeof anim.hoverWrap === 'function') { try { fast = !!anim.hoverWrap(); } catch (_) { fast = false; } }
+        if (fast) { loop.wrapHow = 'fast'; return; }   // its own promise ends the loop
+        const rem = durMaxOf(loop.kind) - (simT - loop.kindT), facing = Math.abs(yawNow()) <= 0.1;
+        if (rem > LOOP.wrapMax && supports('sit')) {
+          gen++;
+          const tok = gen;
+          const k = facing || !supports('slowBlink') ? 'sit' : 'slowBlink';
+          loop.wrapK = k; loop.wrapHow = k === 'sit' ? 'sit' : 'face';
+          req(k, k === 'sit' ? { fast: 1 } : { seed: lrandInt(), homeX: loop.x, quick: 1 }).then(() => { if (tok !== gen || disposed) return; loopFinish(); });
+        } else loop.wrapHow = 'end';
+      } else if (loop.phase === 'pet') loopEnd();   // the pet goes on; it will not resume the loop
+      else if (loop.phase !== 'wrap') { loop.wrapHow = 'beat'; loopFinish(); }
+    }
+    /** [hover2 §C6.3] 1.0 s after the leave: the loop is over; a trick still running is cut to the sit (home, facing)
+     *  or the quick face-and-sit (page / turned away); a sit or face-and-sit already running goes on */
+    function loopDeadline() {
+      const running = loop.wrapK;
+      gen++;
+      if (!running) {
+        const face = (loop.onPage || Math.abs(yawNow()) > 0.1) && supports('slowBlink');
+        if (face) req('slowBlink', { seed: lrandInt(), homeX: loop.x, quick: 1 });
+        else if (supports('sit')) req('sit', { fast: 1 });
+      }
+      loop.wrapHow = 'deadline';
+      loopFinish();
+    }
+    /** the loop is over: home → settle as today; page → walk on 1.5 s later (pageStep). A hover-rest during the
+     *  wrap-up starts a new visit at once. */
+    function loopFinish() {
+      const onPage = loop.onPage;
+      const again = loop.again && hover.over;
+      loopEnd();
+      hover.action = null;
+      settling = false;
+      if (onPage) {
+        if (behaviour === 'page' && page.phase === 'play') {
+          gen++;
+          page.playEndAt = simT;
+          if (again) pagePlayHere();
+        }
+        return;
+      }
+      if (behaviour === 'hover') { gen++; goHome(); userEnd(); settleHome(); }
+      if (again) pendingRest = true;
+    }
+    /** per frame while the loop lives (behaviour 'hover' at home, page phase 'play') */
+    function loopStep(dt) {
+      if (!loop.on) return;
+      loop.visitT += dt;
+      if (!loop.calm && loop.visitT >= LOOP.calmAt) loop.calm = true;
+      resetQuiet();
+      if (loop.phase === 'wrap' && loop.leaveT >= 0 && simT - loop.leaveT >= LOOP.wrapDeadline - 1e-9) { loopDeadline(); return; }
+      // a face-and-sit wrap-up is over once it sits facing the viewer (the slow blink plays on in home life / the pause)
+      if (loop.phase === 'wrap' && loop.wrapK === 'slowBlink' && postureNow() === 'sit' && Math.abs(yawNow()) < 0.05) { gen++; loopFinish(); return; }
+      // [integ] page play: the greeting starts as soon as the face-and-sit prelude sits facing the viewer (its slow blink
+      // is cut: the greeting came 4-5 s after the stop when the whole blink played out)
+      // [hover2 §C5] faceGo: it starts once sat within 5 deg of the viewer (the trick's own sit spring takes the rest; hello <= 2.0 s)
+      if (loop.phase === 'face' && loop.onPage && postureNow() === 'sit' && Math.abs(yawNow()) < LOOP.faceGo) {
+        gen++;
+        if (!hover.over) { loopFinish(); return; }
+        loop.on = false;
+        if (!loopStart(true)) page.playEndAt = simT;
+        return;
+      }
+      if (loop.phase !== 'beat') return;
+      if (!hover.over) { loopFinish(); return; }
+      // [hover2 §C3] the beat clock runs during a re-centre / re-sit; one still running at settleCut is cut (gap cap)
+      loop.beatT += dt;
+      if (loop.beatT >= loop.beatLen && (!settling || loop.beatT >= LOOP.settleCut)) {
+        const k = loopPick(loop.calmNext ? 'calm' : null);
+        loop.calmNext = false;
+        if (k) loopGesture(k);
+        else if (loopKinds().length) loopBeat(LOOP.beatC[0] + LOOP.beatC[1] * lrng(), false);   // only the kind just played: beat on
+        else loopFinish();
+      }
+    }
+    /** after a pet session the pointer still rests: the loop goes on after a 1.5 s beat with a calm kind */
+    function loopResume() {
+      loop.on = true; loop.calmNext = true; loop.x = loop.onPage ? anim.position.x : restX;
+      loopFace(true);
+      loopBeat(LOOP.petBeat, false);
     }
 
     /** After an action: back in the sit at the rest spot (tiny re-centre if an action drifted > 1 cm). */
@@ -645,7 +1036,7 @@
       sleep.sleptT = 0;
       sleep.petT = 0;
       sleep.phase = inLoaf() ? 'settle' : 'drowsy';
-      sleep.selfWakeAt = irng() < IDLE.selfWakeP ? urand([IDLE.selfWake[0], IDLE.selfWake[1] - IDLE.selfWake[0]]) : Infinity;
+      sleep.selfWakeAt = irng() < (pageUsable() ? 1 : IDLE.selfWakeP) ? urand([IDLE.selfWake[0], IDLE.selfWake[1] - IDLE.selfWake[0]]) : Infinity;
       req('sleep', { skipLoaf: inLoaf(), skipCircle: true });
     }
     function startWake(mode, cause, extra) {
@@ -757,7 +1148,9 @@
       sleep.petting = false;
     }
     function startPet(ctx, cut) {
+      const looping = loop.on, onPage = loop.onPage;
       leave();
+      if (looping) { loop.on = true; loop.onPage = onPage; loop.phase = 'pet'; }   // [HOVER] resumes after the pet if the pointer stays
       behaviour = 'pet';
       pet.active = true; pet.sessions++; pet.ending = false; pet.startT = simT; pet.waking = false;
       resetQuiet();
@@ -766,6 +1159,12 @@
       applyPet(ctx);
     }
     function onPetStart(ctx) {
+      if (behaviour === 'page' && page.phase === 'play') {   // [HOVER] petted while it plays on the page: back to the sit, purr
+        startPet(ctx, true);
+        page.phase = 'pet'; page.petEndAt = -1; page.camera = 'page';
+        return;
+      }
+      if (behaviour === 'page') { if (page.phase !== 'home') pagePet(ctx); return; }   // [ROAM] stop, purr, walk on
       if (behaviour === 'exit' || behaviour === 'carry' || behaviour === 'wander' || behaviour === 'pet') return;
       if (behaviour === 'enter' && edge.entering) return;   // arriving: the stroke is picked up at home
       if (behaviour === 'idle' && (idle.act === 'roam' || idle.act === 'roamHome')) return;   // a walking kitten is not petted
@@ -789,8 +1188,16 @@
         const t = simT - pet.endT;
         if ((t >= 0.3 && !voice.purrOn && pet.level <= 0) || t >= 1.8) {
           endPetNow();
+          const resume = loop.on && loop.phase === 'pet' && hover.over;   // [HOVER] the pointer still rests: the loop goes on
+          if (!resume) loopEnd();
+          if (page.phase === 'pet') {
+            behaviour = 'page'; page.t = 0; userEvtT = simT;
+            if (resume) { page.phase = 'play'; page.playEndAt = -1; loop.onPage = true; loopResume(); return; }
+            page.petEndAt = simT; return;   // [ROAM] walk on 1.5 s later
+          }
           goHome();
           userEnd();
+          if (resume) { behaviour = 'hover'; loop.onPage = false; loopResume(); return; }
           settleHome();
         }
       }
@@ -800,11 +1207,13 @@
     function startCarry() {
       const st = animState();
       const fromSleep = behaviour === 'sleep' || st === 'sleep' || st === 'lie' || st === 'drowsy' || st === 'stir';
+      const fromPage = behaviour === 'page' || page.phase === 'pet';
       leave();
+      page.phase = null; page.camera = 'home';
       const tok = gen;
       behaviour = 'carry';
       resetQuiet();
-      Object.assign(carry, { active: true, phase: 'held', fromSleep, releaseT: 0, landT: -1, homeDone: false,
+      Object.assign(carry, { active: true, phase: 'held', fromSleep, fromPage, zone: null, releaseT: 0, landT: -1, homeDone: false,
         stillT: 0, stillMew: false, heldT: 0, touchT: -1 });
       carry.count++;
       req('pickup').then((r) => { if (tok !== gen) return; if (r !== 'done' && carry.phase === 'held' && anim.state !== 'carried') { /* lost */ } });
@@ -818,8 +1227,12 @@
       // release velocity (stage cm/s, y up): main's vxCm/vyCm when present, else the css px/s payload converted here
       const vxCm = e && Number.isFinite(e.vxCm) ? e.vxCm : fin(e && e.vx, 0) / (world.pxX || world.pxPerCm || 9.6);
       const vyCm = e && Number.isFinite(e.vyCm) ? e.vyCm : -fin(e && e.vy, 0) / (world.pxPerCm || 9.6);
+      // [ROAM] drop zone (main: the landing point in the bottom band = 'home'): 'page' lands where it is and roams on
+      page.lastZone = e && e.zone === 'page' ? 'page' : 'home';
+      carry.zone = page.lastZone === 'page' && pageUsable() ? 'page' : 'home';
       let o;
       if (reduced) o = { vx: 0, vy: 0, x: clamp(anim.position.x, world.homeMin, world.homeMax) };
+      else if (carry.zone === 'page') o = { vx: clamp(0.5 * vxCm, -60, 60), vy: clamp(0.5 * vyCm, -40, 40), homeMin: world.minX, homeMax: world.maxX };
       else o = { vx: clamp(0.5 * vxCm, -60, 60), vy: clamp(0.5 * vyCm, -40, 40), homeMin: world.homeMin, homeMax: world.homeMax };
       carry.vx = o.vx; carry.vy = o.vy;
       const tok = gen;
@@ -827,6 +1240,7 @@
     }
     function landed() {
       if (carry.homeDone) return;
+      if (carry.zone === 'page') { pageLand(); return; }
       carry.homeDone = true;
       const landX = anim.position.x;
       const home = clamp(landX, world.homeMin, world.homeMax);
@@ -851,6 +1265,7 @@
       carry.active = false; carry.phase = null;
       hunt.lastPlayT = simT;
       goHome();
+      pageRest('drop');   // [ROAM] dropped home: it rests 3-5 min before the next page roam
       if (fromSleep && supports('yawn') && irng() < 0.7) startAct('yawn', { extra: true });
     }
     function carryStep(dt, events) {
@@ -865,6 +1280,8 @@
         // over (0.3 s after touchdown or the label leaves 'land', on the floor), not after the drop's own landing sit + recover turn; the
         // roamTo starts from the stand / crouch. A drop inside the home range keeps its landing sit.
         if (carry.landT >= 0 && !isAir() && !(carry.touchT >= 0)) carry.touchT = simT;
+        // [ROAM] a mid-page drop walks on as soon as the landing absorb is over
+        if (carry.zone === 'page' && carry.touchT >= 0 && (anim.state !== 'land' || simT - carry.touchT > 0.3) && !isAir() && !carry.homeDone) { pageLand(); return; }
         if (carry.touchT >= 0 && (anim.state !== 'land' || simT - carry.touchT > 0.3) && !isAir() && !reduced && !carry.homeDone) {
           const lx = anim.position.x;
           if (Math.abs(lx - clamp(lx, world.homeMin, world.homeMax)) > 0.5 && supports('roamTo')) landed();
@@ -1005,6 +1422,201 @@
       return true;
     }
 
+    // ---------------------------------------------------------------- [ROAM] page roaming (ROAM-DESIGN §1.2-1.4)
+    const purand = (a) => a[0] + a[1] * prng();
+    const prandInt = () => Math.floor(prng() * 2147483646) + 1;
+    /** Page roaming is possible now: the switch, no reduced motion, the animator kind, a roam field big enough. */
+    function pageUsable() {
+      const p = world.page;
+      return settings.pageWalk === true && !reduced && !!p && p.ok === true && supports('roamPage');
+    }
+    function pageBox() {
+      const p = world.page;
+      if (p) { pageBoxArg.x0 = p.x0; pageBoxArg.x1 = p.x1; pageBoxArg.z0 = p.z0; pageBoxArg.z1 = p.z1; }
+      return pageBoxArg;
+    }
+    /** Home again (click, band drop, switch re-enabled): the next page roam after a 3-5 min rest. */
+    function pageRest(why) {
+      page.readyAt = simT + purand(PAGE.rest);
+      if (why && page.log.length < 200) page.log.push(['rest', simT, why]);
+    }
+    /** Every start gate except the timer (§1.3): awake and quiet at home, sitting / standing / loafed. */
+    function pageCanStart(ctx) {
+      if (!pageUsable() || behaviour !== 'home' || settling || pendingRest || hover.over || pet.active || sleep.petting) return false;
+      if (carry.active || hunt.riseAt >= 0 || idle.roamHome || edge.adopting || edge.pendingAdopt === edge.pendingAdopt || isAir()) return false;
+      if (ctx && ctx.buttons) return false;
+      const st = animState();
+      if (st !== 'sit' && st !== 'stand' && st !== 'loaf') return false;
+      return simT - page.wakeEndT >= PAGE.wakeGap && simT - userEvtT >= PAGE.userGap;
+    }
+    function startPage() {
+      const fromLoaf = inLoaf();
+      leave();
+      gen++;
+      const tok = gen;
+      behaviour = 'page';
+      page.phase = 'out'; page.t = 0; page.roams++; page.camera = 'home'; page.homeLeg = false; page.glanceT = 0; page.outWalk = false;
+      resetQuiet(); idle.loafed = false;
+      if (page.log.length < 200) page.log.push(['out', simT]);
+      if (fromLoaf && supports('sit')) {   // from the loaf it stands up first
+        page.rising = true;
+        req('sit').then(() => { if (tok !== gen || disposed || !page.rising) return; page.rising = false; pageRoamReq(tok); });
+      } else { page.rising = false; pageRoamReq(tok); }
+    }
+    function pageRoamReq(tok) {
+      req('roamPage', { mode: 'roam', box: pageBox(), seed: prandInt(), speed: PAGE.speed }).then(() => {
+        // a roam never ends by itself: replaced by our own requests (token changed) or lost → walk home
+        if (tok !== gen || disposed || behaviour !== 'page') return;
+        if (page.phase === 'out' || page.phase === 'walk' || page.phase === 'pause') pageHome('lost');
+      });
+    }
+    /** Walk back down to the saved home spot and sit there (click, switch off, field too small). */
+    function pageHome(cause) {
+      if (behaviour !== 'page') return;
+      loopEnd();
+      gen++;
+      const tok = gen;
+      page.phase = 'home'; page.t = 0; page.homeCause = cause; page.homeLeg = false; page.rising = false;
+      if (page.log.length < 200) page.log.push(['home', simT, cause]);
+      req('roamPage', { mode: 'home', x: world.homeX, box: pageBox(), notice: cause === 'click' }).then((r) => {
+        if (tok !== gen || disposed || behaviour !== 'page') return;
+        pageArrived(r);
+      });
+    }
+    function pageArrived(r) {
+      page.phase = null; page.camera = 'home'; page.homes++;
+      const z = fin(anim.position.z, 0);
+      goHome();
+      userEnd();
+      hover.session = false;
+      hunt.lastPlayT = simT;
+      if (r === 'done' || Math.abs(z) <= 0.5) restX = r === 'done' ? world.homeX : clamp(anim.position.x, world.minX, world.maxX);
+      else { page.relocate = 'lost'; restX = world.homeX; }   // never left mid-page in home life: main puts it home
+      pageRest(page.homeCause || 'home');
+    }
+    /** Reduced motion turned on mid-roam / a long tab absence: sitting at home at once (main relocates). */
+    function pageRelocate(cause) {
+      leave();
+      page.phase = null; page.camera = 'home'; page.homeCause = cause; page.relocate = cause; page.rising = false;
+      restX = world.homeX;
+      goHome();
+      userEnd();
+      pageRest(cause);
+      if (supports('sit')) req('sit');
+    }
+    /** Petting a roaming kitten: it stops (≤ 0.6 s), the pet behaviour in place, then walks on (§1.4). */
+    function pagePet(ctx) {
+      startPet(ctx, false);
+      page.phase = 'pet'; page.petEndAt = -1; page.camera = 'page';
+      req('roamPage', { mode: 'stop' });
+    }
+    /** A drop in the page zone has landed: roam on from that spot. */
+    function pageLand() {
+      carry.homeDone = true;
+      carry.last = { dropX: carry.dropX, landX: anim.position.x, h: carry.h, frontFirstMs: null, landT: carry.landT, homeX: world.homeX, zone: 'page' };
+      carry.active = false; carry.phase = null;
+      hunt.lastPlayT = simT;
+      gen++;
+      const tok = gen;
+      behaviour = 'page'; page.phase = 'walk'; page.t = 0; page.camera = 'page'; page.drops++; page.glanceT = 0;
+      resetQuiet();
+      if (page.log.length < 200) page.log.push(['land', simT]);
+      pageRoamReq(tok);
+    }
+    /** [HOVER] the pointer rests on the roaming kitten: it stops (≤ 0.5 s), turns to face the viewer, sits and plays the
+     *  hover loop where it stands (camera 'page'); after the leave it walks on 1.5 s later (HOVER-DESIGN §4) */
+    function pagePlay() {
+      const noticed = page.phase === 'notice' && page.stopP;   // [hover2 §C5] already stopping / stopped: chain on it
+      loopEnd();
+      gen++;
+      const tok = gen;
+      page.phase = 'play'; page.playEndAt = -1; page.t = 0; page.plays++; page.glanceT = 0;
+      resetQuiet();
+      hover.session = true;
+      loop.on = true; loop.onPage = true; loop.phase = 'stop'; loop.x = anim.position.x; loop.kind = null;
+      loop.startT = simT; loop.leaveT = -1; loop.wrapS = -1; loop.wrapHow = null;
+      loopFace(true);
+      if (page.log.length < 200) page.log.push(['play', simT]);
+      const live = () => tok === gen && !disposed && behaviour === 'page' && page.phase === 'play';
+      (noticed || req('roamPage', { mode: 'stop' })).then(() => {
+        if (!live()) return;
+        // turn to face the viewer and sit where it stands: a core hover kind's own face-and-sit (planted stepping turn,
+        // no walk) with a slow blink at the viewer (walkTo's facing step waits for a gait that a page stop leaves active)
+        // [hover2 §B5] the quick face-and-sit (quick: 1): the greeting starts once it sits facing (loopStep)
+        loop.phase = 'face';
+        const pre = supports('slowBlink') ? 'slowBlink' : 'sit';
+        req(pre, pre === 'sit' ? undefined : { seed: lrandInt(), homeX: anim.position.x, quick: 1 }).then(() => {
+          if (!live()) return;
+          if (!hover.over) { loopFinish(); return; }
+          loop.on = false;
+          if (!loopStart(true)) page.playEndAt = simT;   // (within 3 s after a pet with its calm kind used: walk on)
+        });
+      });
+      page.stopP = null;
+    }
+    /** [hover2 §C5] the pointer came to rest (still LOOP.still s) on the walking kitten: it stops at once and looks at
+     *  you; the hover-rest (0.45 s) then turns it to face you and sit (pagePlay); a pointer gone first: walks on at once */
+    function pageNotice() {
+      gen++;
+      page.phase = 'notice'; page.noticeT = simT; page.notices++;
+      resetQuiet();
+      if (page.log.length < 200) page.log.push(['notice', simT]);
+      page.stopP = req('roamPage', { mode: 'stop' });
+    }
+    /** a new hover visit while it sits in the page play spot (waiting to walk on) */
+    function pagePlayHere() {
+      page.playEndAt = -1;
+      if (!loopStart(true)) page.playEndAt = simT;
+    }
+    function pageClick() {
+      page.glanceT = PAGE.glance;
+      if (page.phase === 'home') return;   // already going home: a glance
+      if (voice.trillQuietT <= 0) { clickVocal(); voice.lastWanderMewT = simT; }
+      pageHome('click');
+    }
+    function pageStep(dt, ctx) {
+      page.t += dt;
+      resetQuiet();   // the quiet timer is frozen while roaming (no loaf / sleep timers)
+      if (reduced || !supports('roamPage')) { pageRelocate('reduced'); return; }
+      if (page.phase === 'play') {   // [HOVER] the loop plays in place; after it: walk on 1.5 s later (or home)
+        if (loop.on) { loopStep(dt); return; }
+        if (page.playEndAt >= 0 && simT - page.playEndAt >= PAGE.petResume) {
+          if (!pageUsable()) { page.phase = 'walk'; pageHome('switch'); return; }
+          gen++; page.phase = 'walk'; page.t = 0; pageRoamReq(gen);
+        }
+        return;
+      }
+      if (page.phase === 'pet') {   // the pet ended: walk on after 1.5 s (or home, if the switch went off meanwhile)
+        if (page.petEndAt >= 0 && simT - page.petEndAt >= PAGE.petResume) {
+          if (!pageUsable()) { page.phase = 'walk'; pageHome('switch'); return; }
+          gen++; page.phase = 'walk'; page.t = 0; pageRoamReq(gen);
+        }
+        return;
+      }
+      if (page.phase !== 'home' && !pageUsable()) { pageHome(settings.pageWalk ? 'resize' : 'switch'); return; }
+      if (page.phase === 'notice') {   // [hover2 §C5] stopped, looking at you; the pointer gone before the rest: walk on now
+        if (!hover.over) { page.stopP = null; gen++; page.phase = 'walk'; page.t = 0; pageRoamReq(gen); }
+        return;
+      }
+      const st = animState();
+      if (page.phase === 'out') {
+        // (a host stepping many frames in one task runs promise continuations late: the sit's end is also seen here)
+        if (page.rising && page.t > 0.3 && !anim.busy) { page.rising = false; pageRoamReq(gen); }
+        // [fix] the blend starts once the in-place turn to the first heading is over (the animator's 'walk' event): a
+        // pitch change under the stepping turn's depth-spread paws slid them 2-4 px
+        if (page.camera === 'home' && !page.rising && ((page.t >= PAGE.outCam && page.outWalk && (st === 'walk' || st === 'trot')) || page.t >= PAGE.outCamMax)) page.camera = 'page';
+        const p = world.page;
+        if (!page.rising && ((p && fin(anim.position.z, 0) <= p.z1) || page.t >= PAGE.outMax)) { page.phase = 'walk'; page.camera = 'page'; }
+      } else if (page.phase === 'walk' || page.phase === 'pause') {
+        page.phase = PAGE_PAUSE[st] ? 'pause' : 'walk';
+      } else if (page.phase === 'home') {
+        // the camera blends home on the last, side-on leg along the home line (§1.6 step 4)
+        if (page.camera === 'page' && (page.homeLeg || fin(anim.position.z, 0) > PAGE.camHomeZ)) page.camera = 'home';
+        if (page.t > 0.5 && !anim.busy) pageArrived(fin(anim.position.z, 0) === 0 ? 'done' : 'timeout');   // the kind has ended (late promise)
+        else if (page.t > PAGE.homeMax && !anim.busy) pageArrived('timeout');   // safety: a lost home promise
+      }
+    }
+
     // ---------------------------------------------------------------- clicks (§2.4, §2.5)
     function burstCount(e) {
       if (e && Number.isFinite(e.n)) return e.n;
@@ -1024,6 +1636,8 @@
       if (behaviour === 'enter' && edge.entering) { glance(); return; }   // arriving: a glance, the walk-in goes on
       const n = burstCount(e);
       if (behaviour === 'sleep') { clickWake(); return; }
+      if (n < 3 && behaviour === 'page') { pageClick(); return; }   // [ROAM] click → home
+      if (n < 3 && behaviour === 'pet' && page.phase === 'pet') { endPetNow(); behaviour = 'page'; page.phase = 'walk'; pageClick(); return; }
       if (voice.trillQuietT > 0) { glance(); return; }
       if (n >= 3) {
         voice.trillQuietT = VOICE.trillQuiet;
@@ -1054,6 +1668,7 @@
       dt = fin(dt, 0);
       simT += dt;
       const cursor = ctx && ctx.cursor;
+      curNow = cursor || null;
       hover.over = !!(ctx && ctx.over);
       // cursor distance (css px from the head) and real near moves
       let cd = ctx && typeof ctx.cursorDist === 'number' ? ctx.cursorDist : NaN;
@@ -1106,8 +1721,12 @@
           // at home: start now; while the kitten sits back down or does a self act (not a roam): start after it;
           // during a wander, pet, carry, sleep or wake: ignored
           resetQuiet();
-          if (behaviour === 'home' || behaviour === 'enter') pendingRest = true;
+          loop.restT = simT;   // [hover2] hello timing (info only)
+          if (loop.on) { if (loop.phase === 'wrap') loop.again = true; }   // [HOVER] looping already / a new visit after the wrap-up
+          else if (behaviour === 'home' || behaviour === 'enter' || behaviour === 'hover') pendingRest = true;
           else if (behaviour === 'idle' && idle.act !== 'roam' && idle.act !== 'roamHome') pendingRest = true;
+          else if (behaviour === 'page' && hover.over && (page.phase === 'walk' || page.phase === 'pause' || page.phase === 'notice')) pagePlay();
+          else if (behaviour === 'page' && hover.over && page.phase === 'play') pagePlayHere();
         } else if (ty === 'prey') {
           // a still prey that times out (why 'idle') stays the target of a running hunt; a lost one aborts it
           if (e.phase === 'gone' && e.why === 'idle' && hunt.active) continue;
@@ -1117,19 +1736,20 @@
         } else if (ty === 'hover-leave' || ty === 'hover-enter') {
           hover.session = false;
           pendingRest = false;
+          if (ty === 'hover-enter') loop.enterT = simT;   // [hover2] hello timing (info only)
+          if (ty === 'hover-leave' && loop.on) loopWrap();   // [HOVER]
         }
       }
       // a stroke session that began while the kitten could not be petted (walking, carried) starts the pet once it can
       const psx = ctx && ctx.pet;
-      if (psx && psx.active && !pet.active && !sleep.petting && (behaviour === 'home' || behaviour === 'idle' || behaviour === 'hover')) onPetStart(ctx);
-      if (pendingRest && behaviour !== 'home' && behaviour !== 'enter' && behaviour !== 'idle') pendingRest = false;
+      if (psx && psx.active && !pet.active && !sleep.petting && (behaviour === 'home' || behaviour === 'idle' || behaviour === 'hover'
+        || (behaviour === 'page' && page.phase !== 'home' && page.phase !== 'pet'))) onPetStart(ctx);
+      if (pendingRest && behaviour !== 'home' && behaviour !== 'enter' && behaviour !== 'idle' && behaviour !== 'hover') pendingRest = false;
       if (pendingRest && behaviour === 'home' && !settling) {
         pendingRest = false;
         hover.session = true;
-        if (simT - pet.lastEndT <= PET_CALM_T) {
-          // within 3 s after a pet session: one calm extra at most, never a dance or a big action
-          if (!pet.calmUsed) { pet.calmUsed = true; const k = calmKind(); if (k) { hover.extras++; startHover(k, true); } }
-        } else startHover(nextKind(), false);
+        // [HOVER] the continuous loop (within 3 s after a pet session: it opens with one calm kind, never a big action)
+        loopStart(false);
       }
 
       if (behaviour === 'enter') {
@@ -1138,25 +1758,25 @@
         else if (enterT >= 0.4) behaviour = 'home';
       }
 
-      // extras while the pointer keeps resting after an action
-      if (behaviour === 'home' && hover.session && hover.over && !settling && hover.extras < MAX_EXTRAS) {
-        extraT += dt;
-        if (extraT >= extraWait) {
-          extraT = 0;
-          extraWait = 3.5 + rng() * 1.5;
-          if (ctx && ctx.hitNow && ctx.hitNow()) {
-            const k = calmKind();
-            if (k) { hover.extras++; startHover(k, true); }
-          }
-        }
-      }
+      // [HOVER] (2.1.1's "≤ 2 calm extras" is replaced by the continuous loop: loopStep)
+      // [hover2 §C5] a pointer resting still on the kitten (no button, no stroke): eye contact at once (home), the walking
+      // kitten stops to look at you (page). Never without a pointer on the kitten.
+      // (hitNow: the pointer is on the kitten NOW, not in the 0.15 s leave grace after it moved off)
+      const helloStill = hover.over && !!(ctx && ctx.calm) && fin(ctx.calm.nearMoveT, 0) >= LOOP.still && !(ctx && ctx.buttons)
+        && !(ctx && ctx.pet && ctx.pet.active) && (typeof ctx.hitNow !== 'function' || !!ctx.hitNow());
+      if (helloStill && behaviour === 'page' && !reduced && (page.phase === 'walk' || page.phase === 'pause')) pageNotice();
+      else if (helloStill && behaviour === 'page' && page.phase === 'notice' && fin(ctx.calm.nearMoveT, 0) >= LOOP.early) pagePlay();   // (the hover-rest then finds the loop on)
 
+      // [ROAM] the first page roam: 25-35 s after the walk-in ends
+      if (behaviour !== 'enter' && !(page.readyAt === page.readyAt)) { page.firstIn = purand(PAGE.first); page.readyAt = simT + page.firstIn; }
       // behaviour steps
-      if (behaviour === 'pet') petStep(dt, ctx);
+      if (behaviour === 'page') pageStep(dt, ctx);
+      else if (behaviour === 'pet') petStep(dt, ctx);
       else if (behaviour === 'sleep') sleepStep(dt, cd, nearMove, ctx);
       else if (behaviour === 'wake') wakeStep(dt);
       else if (behaviour === 'carry') carryStep(dt, events);
       else if (behaviour === 'hunt') huntStep(dt, ctx);
+      else if (behaviour === 'hover') loopStep(dt);
       // M4: cross-tab adopt (awake at home), the hunt trigger, the idle bat
       if (behaviour === 'home' && edge.pendingAdopt === edge.pendingAdopt && !settling) startAdopt(edge.pendingAdopt);
       if (hunt.riseAt >= 0 && simT >= hunt.riseAt) {
@@ -1170,6 +1790,10 @@
       if (hunt.prey === 'gone' || simT - hunt.preyT > 3.5) { if (!hunt.active) hunt.prey = null; }
       if (behaviour === 'home') batStep(dt, ctx);
       if (behaviour === 'home' || behaviour === 'idle') idleStep(dt, ctx, cd);
+      // [ROAM] off across the page once rested, awake and quiet at home
+      if (behaviour === 'home' && simT >= page.readyAt && pageCanStart(ctx)) startPage();
+      if (behaviour === 'sleep' || behaviour === 'wake') page.wakeEndT = simT;
+      if (page.phase !== null && behaviour !== 'page' && !(behaviour === 'pet' && page.phase === 'pet')) { page.phase = null; page.camera = 'home'; }
 
       // wander tracking
       if (wander.active) {
@@ -1198,6 +1822,14 @@
           if (cursor && wander.mode === 'animator') { lookArr[0] = cursor[0]; lookArr[1] = cursor[1]; lookArr[2] = cursor[2]; }
           anim.setLookTarget(lookArr); lookSet = true;
         } else if (lookSet) { anim.setLookTarget(null); lookSet = false; }
+      } else if (behaviour === 'page' && page.phase !== 'play' && page.phase !== 'notice') {
+        // [ROAM] the roam's own gaze (ahead along the path); a click: a 0.5 s glance at the viewer
+        if (page.glanceT > 0) {
+          page.glanceT -= dt;
+          const pp = anim.position;
+          lookArr[0] = pp.x; lookArr[1] = 8; lookArr[2] = fin(pp.z, 0) + 60;
+          anim.setLookTarget(lookArr); lookSet = true;
+        } else if (lookSet) { anim.setLookTarget(null); lookSet = false; }
       } else if (behaviour === 'idle' && idle.act === 'look' && idle.actDur > 0) {
         // set by idleStep
       } else if (behaviour === 'hunt' && hunt.mode === 'hunt') {
@@ -1208,7 +1840,8 @@
         if (cursor) {
           lookArr[0] = cursor[0]; lookArr[1] = cursor[1]; lookArr[2] = cursor[2];
           lookHold = 0.5;
-          anim.setLookTarget(lookArr); lookSet = true;
+          const hello = !loop.on && helloStill && (behaviour === 'home' || (behaviour === 'page' && page.phase === 'notice'));
+          anim.setLookTarget(loop.on ? loopGaze(lookArr, gazeArr) : hello ? loopGaze(lookArr, gazeArr, behaviour === 'page') : lookArr); lookSet = true;
         } else if (lookSet) {
           lookHold -= dt;
           if (lookHold <= 0) { anim.setLookTarget(null); lookSet = false; }
@@ -1223,12 +1856,14 @@
     function computeLabel(st) {
       switch (behaviour) {
         case 'home': return st || 'sit';
-        case 'hover': return lbl('hover-', hover.action);
+        case 'hover': return hover.action ? lbl('hover-', hover.action) : 'hover-beat';
         case 'idle': return lbl('idle-', idle.act === 'roamHome' ? 'roam' : idle.act === 'adopt' ? 'walk' : idle.act || 'look');
         case 'sleep': return SLEEPISH[st] ? st : sleep.phase === 'settle' ? 'loaf' : sleep.phase || 'drowsy';
         case 'wake': return st === 'stir' ? 'stir' : 'wake';
         case 'pet': return voice.purrOn ? 'purr' : 'pet';
         case 'carry': return st === 'stand' ? 'sit' : st || 'carried';
+        case 'page': return page.phase === 'play' ? 'page-play' : page.phase === 'notice' ? 'page-notice' : page.phase === 'out' ? 'page-out' : page.phase === 'home' ? 'page-home'
+          : page.phase === 'pause' || page.phase === 'pet' ? 'page-pause' : st === 'trot' ? 'page-trot' : st === 'turn' ? 'page-turn' : 'page-walk';
         default: return behaviour;
       }
     }
@@ -1241,7 +1876,9 @@
 
     const infoOut = {
       behaviour: '', label: '', settling: false, features: FEATURES,
-      hover: { over: false, dwell: 0, action: null, extras: 0, last: null, count: 0, session: false },
+      hover: { over: false, dwell: 0, action: null, extras: 0, last: null, count: 0, session: false,
+        loop: false, phase: 'idle', visitT: 0, n: 0, played: null, beat: 0, calm: false, greet: null, onPage: false, visits: 0, total: 0, wraps: 0,
+        vis: 0, pick: null, beatKind: 'beat', looks: 0, helloS: -1, leaveT: -1, wrapS: -1, wrapHow: null, faceOn: false, notices: 0 },
       wander: { active: false, t: 0, phase: null, mode: null, homeX: 0, seed: 0, count: 0, last: null },
       idle: { quiet: 0, far: 0, nextAct: 0, suppressT: 0, lastAct: null, acts: 0, act: null, roams: 0, restX: 0, loafed: false },
       pet: { active: false, level: 0, sessions: 0, asleep: false },
@@ -1250,14 +1887,25 @@
       voice: { calls: 0, lastKind: null, capped: 0, purr: false },
       hunt: { active: false, mode: null, count: 0, looks: 0, prey: null, blocked: null, nextOkT: 0, last: null, lastPlayT: 0, batCount: 0, batLast: null },
       edge: { entering: false, plan: null, exitPlan: null, adopts: 0, pendingAdopt: NaN, adopting: false },
+      page: { phase: null, usable: false, camera: 'home', restLeft: 0, firstIn: NaN, roams: 0, homes: 0, drops: 0, homeCause: null, lastZone: null },
       simT: 0,
     };
 
     const api = {
       get label() { return label; },
       get behaviour() { return behaviour; },
-      get busy() { return behaviour === 'hover' || behaviour === 'wander' || behaviour === 'idle' || behaviour === 'carry' || settling; },
-      get moving() { return behaviour === 'wander' || behaviour === 'hover' || behaviour === 'idle' || behaviour === 'carry' || settling || !!anim.busy; },
+      get busy() { return behaviour === 'hover' || behaviour === 'wander' || behaviour === 'idle' || behaviour === 'carry' || behaviour === 'page' || settling; },
+      get moving() { return behaviour === 'wander' || behaviour === 'hover' || behaviour === 'idle' || behaviour === 'carry' || behaviour === 'page' || settling || !!anim.busy; },
+      /** [ROAM] camera target for main: 'page' while roaming (and a page pet, a mid-page drop), else 'home' */
+      get camera() {
+        if (behaviour === 'page') return page.camera;
+        if (behaviour === 'pet' && page.phase === 'pet') return 'page';
+        if (behaviour === 'carry' && carry.phase === 'drop' && carry.zone === 'page') return 'page';
+        return 'home';
+      },
+      get pageUsable() { return pageUsable(); },
+      /** [ROAM] → null | 'reduced' | 'tab' | 'lost' once: main puts the kitten sitting at home (z 0, camera 0) */
+      takeRelocate() { const r = page.relocate; page.relocate = null; return r; },
       get reduced() { return reduced; },
       get wanderActive() { return wander.active; },
       get restX() { return restX; },
@@ -1277,6 +1925,13 @@
         if (Number.isFinite(w.pxX) && w.pxX > 0) world.pxX = w.pxX;
         world.homeMin = Number.isFinite(w.homeMin) ? w.homeMin : world.minX;
         world.homeMax = Number.isFinite(w.homeMax) ? w.homeMax : world.maxX;
+        const pw = w.page;
+        if (pw && typeof pw === 'object') {
+          world.page = world.page || { ok: false, x0: 0, x1: 0, z0: 0, z1: 0, bandZ: 0, ky: 0 };
+          const P = world.page;
+          P.x0 = fin(pw.x0, 0); P.x1 = fin(pw.x1, 0); P.z0 = fin(pw.z0, 0); P.z1 = fin(pw.z1, 0); P.bandZ = fin(pw.bandZ, 0); P.ky = fin(pw.ky, 0);
+          P.ok = pw.ok === true && P.x1 > P.x0 && P.z1 > P.z0;
+        } else world.page = null;
         const homeChanged = Math.abs(world.homeX - w.homeX) > 1e-6;
         world.homeX = w.homeX;
         if (homeChanged) restX = world.homeX;
@@ -1291,10 +1946,24 @@
         if (!s) return;
         if (s.roam !== undefined) settings.roam = !!s.roam;
         if (s.sound !== undefined) settings.sound = !!s.sound;
+        if (s.pageWalk !== undefined) {
+          const was = settings.pageWalk;
+          settings.pageWalk = !!s.pageWalk;
+          // [ROAM] switched on while home: off across the page in 5-10 s (the start gates still apply); switched off
+          // while roaming: pageStep walks it home on the next frame
+          if (!was && settings.pageWalk && behaviour !== 'enter' && behaviour !== 'page' && page.readyAt === page.readyAt) page.readyAt = simT + purand(PAGE.switchOn);
+        }
         if (!settings.roam && Math.abs(restX - world.homeX) > 0.5) idle.roamHome = true;   // finish the leg, then home once
       },
-      setReduced(b) { reduced = !!b; bag = []; },
-      seed(n) { rng = MK.math.rng((n >>> 0) || 1); irng = MK.math.rng((((n >>> 0) || 1) ^ 0x5bd1e995) >>> 0 || 1); bag = []; lastKind = null; },
+      setReduced(b) {
+        reduced = !!b; bag = []; loop.bag.length = 0;
+        if (reduced && (behaviour === 'page' || page.phase === 'pet')) pageRelocate('reduced');   // [ROAM] fade home (main)
+      },
+      seed(n) {
+        rng = MK.math.rng((n >>> 0) || 1); irng = MK.math.rng((((n >>> 0) || 1) ^ 0x5bd1e995) >>> 0 || 1); bag = []; lastKind = null;
+        prng = MK.math.rng((((n >>> 0) || 1) ^ 0x2c1b3c6d) >>> 0 || 1);
+        lrng = MK.math.rng((((n >>> 0) || 1) ^ 0x68a3d1b7) >>> 0 || 1); loop.bag.length = 0;
+      },
       request(kind, o) {
         o = o || {};
         if (kind === 'wander') { startWander(o.lookAt || null); return true; }
@@ -1304,11 +1973,22 @@
           return startHover(o.kind && supports(o.kind) ? o.kind : nextKind(), false);
         }
         if (behaviour === 'exit') return false;
+        if (kind === 'page') {   // [ROAM] debug: 'start' ignores the rest timer, not the gates; 'home' = a click without the glance
+          if (o.mode === 'home') {
+            if (behaviour === 'pet' && page.phase === 'pet') { endPetNow(); behaviour = 'page'; page.phase = 'walk'; }
+            if (behaviour !== 'page' || page.phase === 'home') return false;
+            pageHome('debug'); return true;
+          }
+          if (!pageCanStart(null)) return false;
+          startPage(); return true;
+        }
         if (kind === 'sleep') { if (!supports('sleep')) return false; startSleep(); return true; }
         if (kind === 'loaf') { if (!supports('loaf')) return false; leave(); goHome(); quiet = Math.max(quiet, IDLE.loafAt); idle.loafed = true; idle.nextAct = quiet + urand(IDLE.every); req('loaf'); return true; }
         if (kind === 'wake') { if (behaviour !== 'sleep') return false; startWake(o.mode || 'approach', o.cause || 'debug', o.mode === 'stir' ? {} : { end: o.end || 'sit' }); return true; }
         if (kind === 'act') { if (behaviour !== 'home') return false; return startAct(o.kind || pickAct(null) || 'look', {}); }
         if (kind === 'quiet') { quiet = fin(o.t, quiet); far = fin(o.far, far); return true; }
+        // [HOVER] debug / films: the next loop gestures in this order (unsupported names skipped), then the normal draw
+        if (kind === 'hoverOrder') { loop.force.length = 0; if (Array.isArray(o.kinds)) for (const k of o.kinds) loop.force.push(String(k)); return true; }
         return false;
       },
       /** Leave (unmount, §3.14), from any state: stop everything (M3 behaviour; no animator request). With
@@ -1322,10 +2002,12 @@
         const asleep = behaviour === 'sleep' || st === 'sleep' || st === 'lie' || st === 'stir' || st === 'drowsy';
         const held = (carry.active && carry.phase === 'held') || st === 'carried';
         const air = isAir();
+        const onPage = behaviour === 'page' || page.phase === 'pet' || fin(anim.position.z, 0) < -0.5;   // [ROAM] no walk-off from mid-page
+        page.phase = null; page.camera = 'home';
         leave('exit'); behaviour = 'exit'; label = 'exit'; carry.active = false; carry.phase = null;
         edge.pendingAdopt = NaN;
         const want = !!(o && (o.auto || Number.isFinite(o.toX)));
-        const why = asleep ? 'asleep' : held ? 'carried' : air ? 'air' : reduced ? 'reduced' : !supports('exit') ? 'kind' : null;
+        const why = asleep ? 'asleep' : held ? 'carried' : air ? 'air' : onPage ? 'page' : reduced ? 'reduced' : !supports('exit') ? 'kind' : null;
         if (!want || why) { edge.exitPlan = { mode: 'fade', why: why || 'main' }; return false; }
         const side = Number.isFinite(o.toX) ? (o.toX < anim.position.x ? -1 : 1) : nearSide(anim.position.x);
         const toX = Number.isFinite(o.toX) ? o.toX : edgeX(side);
@@ -1376,6 +2058,14 @@
        *  ≥ 600 → 'sleep' (quiet 45, far 10); asleep stays asleep ('asleep'). Main pre-rolls the animator after it. */
       tabReturn(hiddenS) {
         const h = fin(hiddenS, 0);
+        if (behaviour === 'page' || page.phase === 'pet') {
+          // [ROAM] < 60 s: roams on from the same spot; longer: found at home (main relocates), then today's pre-roll rules
+          if (h < PAGE.hiddenHome) return 'resume';
+          pageRelocate('tab');
+          if (h >= 600 && supports('sleep')) { quiet = Math.max(quiet, IDLE.sleepAt); far = Math.max(far, IDLE.farFor); startSleep(); return 'sleep'; }
+          if (h >= 120 && supports('loaf')) { leave(); goHome(); quiet = Math.max(quiet, IDLE.loafAt); idle.loafed = true; idle.nextAct = quiet + urand(IDLE.every); req('loaf'); return 'loaf'; }
+          return 'home';
+        }
         if (behaviour === 'sleep') return 'asleep';
         if (h < 120 || (behaviour !== 'home' && behaviour !== 'idle') || settling) return 'resume';
         if (h >= 600 && supports('sleep')) { quiet = Math.max(quiet, IDLE.sleepAt); far = Math.max(far, IDLE.farFor); startSleep(); return 'sleep'; }
@@ -1389,6 +2079,10 @@
         const h = infoOut.hover;
         h.over = hover.over; h.action = hover.action; h.extras = hover.extras; h.last = hover.last;
         h.count = hover.count; h.session = hover.session; infoOut.settling = settling;
+        h.loop = loop.on; h.phase = loop.phase; h.visitT = loop.visitT; h.n = loop.n; h.played = loop.played; h.beat = loop.beatLen;
+        h.calm = loop.calm; h.greet = loop.greet; h.onPage = loop.onPage; h.visits = loop.visits; h.total = loop.total; h.wraps = loop.wraps;
+        h.vis = loop.vis; h.pick = loop.pick; h.beatKind = loop.beatKind; h.looks = loop.looks; h.helloS = loop.helloS; h.leaveT = loop.leaveT;
+        h.wrapS = loop.wrapS; h.wrapHow = loop.wrapHow; h.faceOn = !!anim.hoverFaceOn; h.notices = page.notices;
         const w = infoOut.wander;
         w.active = wander.active; w.t = wander.active ? wander.t : 0; w.phase = wander.phase; w.mode = wander.mode;
         w.homeX = wander.homeX; w.seed = wander.seed; w.count = wander.count; w.last = wander.last;
@@ -1412,6 +2106,10 @@
         const ei = infoOut.edge;
         ei.entering = edge.entering; ei.plan = edge.plan; ei.exitPlan = edge.exitPlan; ei.adopts = edge.adopts;
         ei.pendingAdopt = edge.pendingAdopt; ei.adopting = edge.adopting;
+        const pg = infoOut.page;
+        pg.phase = page.phase; pg.usable = pageUsable(); pg.camera = api.camera; pg.restLeft = page.readyAt === page.readyAt ? Math.max(0, page.readyAt - simT) : NaN;
+        pg.firstIn = page.firstIn; pg.roams = page.roams; pg.homes = page.homes; pg.drops = page.drops; pg.homeCause = page.homeCause;
+        pg.lastZone = page.lastZone; pg.log = page.log; pg.plays = page.plays;
         infoOut.simT = simT;
         return infoOut;
       },
@@ -1426,5 +2124,5 @@
     return api;
   }
 
-  MK.Brain = { create, ALL_HOVER, CALM, REDUCED_OK, WANDER_T, MAIN_EXCLUDE, IDLE, VOICE, FEATURES, PET_CALM_T };
+  MK.Brain = { create, ALL_HOVER, CALM, REDUCED_OK, WANDER_T, MAIN_EXCLUDE, IDLE, VOICE, FEATURES, PET_CALM_T, PAGE, HOVER_META, LOOP, MAX_EXTRAS };
 })(globalThis.MochiKitten = globalThis.MochiKitten || {});

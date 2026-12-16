@@ -66,12 +66,12 @@ export async function run() {
   // --- loads with no chrome at all (demo/shim contexts) and defines everything without side effects
   const bare = loadSettings(null);
   ok(bare.SETTINGS_KEY === 'settings' && bare.POSITION_KEY === 'kittenPos', 'storage keys');
-  ok(eq(bare.DEFAULT_SETTINGS, { enabled: false, coat: 'ginger', size: 'medium', sound: true, roam: true, effects: true, quality: 'auto', name: 'Kitty', hiddenSites: [] }), 'DEFAULT_SETTINGS matches SPEC 3.6');
+  ok(eq(bare.DEFAULT_SETTINGS, { enabled: false, coat: 'ginger', size: 'medium', sound: true, roam: true, pageWalk: true, effects: true, quality: 'auto', name: 'Kitty', hiddenSites: [] }), 'DEFAULT_SETTINGS matches SPEC 3.6 (+ pageWalk, ROAM-DESIGN 3.1)');
   ok(Object.isFrozen(bare.DEFAULT_SETTINGS), 'defaults are frozen');
   ok(eq(bare.SIZES, { small: 0.75, medium: 1, large: 1.35 }), 'SIZES');
   ok(eq(bare.COATS.map((c) => c.id), ['ginger', 'brown-tabby', 'silver-tabby', 'black', 'white', 'tuxedo', 'calico', 'siamese']), 'COATS ids in SPEC 3.7 order');
   ok(bare.COATS.every((c) => typeof c.name === 'string' && c.swatch.length === 2 && c.swatch.every((h) => /^#[0-9a-f]{6}$/i.test(h))), 'every coat has a name and a two-tone swatch');
-  ok(eq(bare.HEAVY_SCRIPTS, ['engine/math.js', 'kitten/skeleton.js', 'engine/gl.js', 'engine/shaders.js', 'engine/renderer.js', 'kitten/coats.js', 'kitten/mesh-data.js', 'kitten/model.js', 'kitten/ik.js', 'kitten/gait.js', 'kitten/animator.js', 'kitten/kinds-rest.js', 'kitten/kinds-self.js', 'kitten/kinds-pet.js', 'kitten/kinds-carry.js', 'kitten/kinds-play.js', 'kitten/sound.js', 'app/overlay.js', 'app/effects.js', 'app/interaction.js', 'app/brain.js', 'app/main.js']), 'HEAVY_SCRIPTS = SPEC 2.1 order');
+  ok(eq(bare.HEAVY_SCRIPTS, ['engine/math.js', 'kitten/skeleton.js', 'engine/gl.js', 'engine/shaders.js', 'engine/renderer.js', 'kitten/coats.js', 'kitten/mesh-data.js', 'kitten/model.js', 'kitten/ik.js', 'kitten/gait.js', 'kitten/animator.js', 'kitten/kinds-rest.js', 'kitten/kinds-self.js', 'kitten/kinds-pet.js', 'kitten/kinds-carry.js', 'kitten/kinds-play.js', 'kitten/kinds-tricks-paws.js', 'kitten/kinds-tricks-up.js', 'kitten/kinds-tricks-body.js', 'kitten/kinds-tricks-face.js', 'kitten/sound.js', 'app/overlay.js', 'app/effects.js', 'app/interaction.js', 'app/brain.js', 'app/main.js']), 'HEAVY_SCRIPTS = SPEC 2.1 order');
   let threw = null;
   try { await bare.settings.load(); } catch (e) { threw = e; }
   ok(threw && /not available/.test(threw.message), 'load() rejects cleanly without chrome.storage (orphaned context)');
@@ -82,6 +82,10 @@ export async function run() {
   const n = S.normalize({ enabled: 'yes', coat: 'tiger', size: 'huge', sound: false, roam: 0, effects: true, quality: 'ultra', name: 42, hiddenSites: 'x', extra: 1 });
   ok(n.enabled === false && n.coat === 'ginger' && n.size === 'medium' && n.sound === false && n.roam === true && n.quality === 'auto' && n.name === 'Kitty' && eq(n.hiddenSites, []), 'normalize: invalid fields fall back field by field');
   ok(!('extra' in n), 'normalize drops unknown fields');
+  ok(n.pageWalk === true && S.normalize({}).pageWalk === true, 'pageWalk: missing -> true (old stored settings get the new default)');
+  ok(S.normalize({ pageWalk: false }).pageWalk === false && S.normalize({ pageWalk: true }).pageWalk === true, 'pageWalk: booleans kept');
+  ok(S.normalize({ pageWalk: 0 }).pageWalk === true && S.normalize({ pageWalk: 'false' }).pageWalk === true && S.normalize({ pageWalk: null }).pageWalk === true, 'pageWalk: non-booleans rejected (default)');
+  ok(S.normalize({ roam: false, pageWalk: true }).roam === false && S.normalize({ roam: true, pageWalk: false }).roam === true, 'pageWalk independent of roam');
   ok(S.normalize({ coat: 'calico', size: 'large', quality: 'low' }).coat === 'calico' && S.normalize({ size: 'large' }).size === 'large', 'normalize keeps valid values');
   ok(S.normalize({ size: 'toString' }).size === 'medium' && S.normalize({ size: '__proto__' }).size === 'medium', 'normalize: prototype keys are not sizes');
   ok(S.normalize({ quality: 'medium' }).quality === 'medium', 'normalize accepts renderer quality medium');
